@@ -111,6 +111,9 @@ local SPELLS = {
     [33] = { "Garrote", "Garrote the enemy, causing 240 damage over 18 sec, increased by your Attack Power. Must be stealthed and behind the target. Awards 1 combo points." },
     [34] = { "Rupture", "Finishing move that causes damage over time, increased by your Attack Power. Lasts longer per combo point:\\n1 point : 40 damage over 8 secs\\n5 points: 160 damage over 16 secs" },
     [35] = { "Hemorrhage", "An instant strike that deals 145% weapon damage (210% if a Dagger is equipped) and causes the target to take 40% increased Rupture and Garrote damage from the Rogue. Lasts 15 sec. Awards 1 Combo Points." },
+    -- Hemorrhage with a tooltip the English patterns can't read (as on a client in another language), so the
+    -- default bonus applies. Made-up German wording: Forever's real German tooltip isn't known yet.
+    [44] = { "Hemorrhage", "Ein sofortiger Schlag, der 145% Waffenschaden verursacht und den Schaden von Blutung und Erdrosseln des Schurken am Ziel erhöht. Hält 15 Sek. lang an." },
     -- Forever's Curse of the Elements (rank 3) and a Curse that replaces it.
     [36] = { "Curse of the Elements", "Curses the target for 5 min, reducing Magic resistances by 60 and increasing Magic damage taken by 8%. Only one Curse per Warlock can be active on any one target." },
     -- Its rank 1 (4%, worded "increases") and rank 4 (10%), as foreverchanges.pro/spellbook/warlock lists them.
@@ -1363,6 +1366,11 @@ check("After Hemorrhage expires: final Garrote tick is unbuffed (40)", sim.marke
 # Rupture (5cp, 8 ticks of 20 every 2s = 160) + Hemorrhage at t=0 (15s covers ticks 1..7 at 2..14s; tick 8 at 16s unbuffed).
 sim.reset(); sim.playerClass("ROGUE"); sim.learn("34x5", 20); sim.comboAPI(5); sim.cast(34); sim.cast(35)
 check("Rupture 5cp + Hemorrhage: 7 ticks x 1.40 + 1 unbuffed = 216", sim.marker(), "216 dmg from 1 DoT(s)")
+
+# A tooltip the English patterns can't read (another client language) falls back to the default bonus and duration
+# (40% for 15 s since Forever's 2026-12-04 hotfix): same 320 as the English tooltip above.
+sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33); sim.cast(44)
+check("Unread Hemorrhage tooltip: default bonus, 5 ticks x 1.40 + 1 unbuffed = 320", sim.marker(), "320 dmg from 1 DoT(s)")
 
 # Per-mob isolation and class check.
 sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40)
