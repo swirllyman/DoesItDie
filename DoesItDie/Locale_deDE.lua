@@ -86,7 +86,8 @@ local function comboPointsAwarded(desc)
 end
 
 -- Damage amplifiers, from Forever's German Hemorrhage (in-game, 2026-12-05): "..., dass das Ziel durch den Schurken
--- 40% mehr Schaden durch 'Blutung' und 'Erdrosseln' erleidet. Hält 15 Sek. lang an."
+-- 40% mehr Schaden durch 'Blutung' und 'Erdrosseln' erleidet. Hält 15 Sek. lang an." Only this wording is known:
+-- Curse of the Elements' German tooltip hasn't been seen, and if it isn't read its bonus comes from its rank ID.
 local function parseAmplifier(desc)
     return tonumber(desc:match("(%d+)%%%s+mehr%s+Schaden")), tonumber(desc:match("Hält (%d+) Sek"))
 end
