@@ -1,5 +1,9 @@
 # DoesItDie
 
+## Unreleased
+
+- **Rogues: Hemorrhage's new 40% bonus.** Forever's hotfix of December 4 raised Hemorrhage's bonus to Garrote and Rupture from 15% to 40%. English clients already read it from the tooltip; on other languages the addon still counted 15%, so the marker ran low while Hemorrhage was up. It now counts 40% there too.
+
 ## v0.13.0
 
 - **Less CPU when nothing is showing** (issue #78). Out of combat with no target, no focus and none of your DoTs up, DoesItDie now stops its update loops; a target, combat or a cast starts them again at once. Nameplates and the execute icon also only look at the plates on screen, and the marker no longer rebuilds its look 10 times a second. knockatnight measured the addon at a third of all addon time while idle and found all three fixes. One trade-off: while idle, the execute icon beside a low-health mob's nameplate is hidden until you target something or enter combat.

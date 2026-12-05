@@ -189,7 +189,7 @@ Consequences for the design:
    starts a fresh one, so a new pull can't mix in; the meter read is one pcall with `canaccesstable` on every row,
    retried for up to 10 s while empty or secret. Verified in-game (2026-11-05, warlock): after combat, Current gave readable per-spell totals for
    Corruption, Bane of Agony and Immolate, with every tick of the fight counted as hidden.
-   **Damage-amplifying debuffs** (`DAMAGE_AMPLIFIERS`, e.g. Rogue **Hemorrhage**, +15% to Garrote and Rupture for 15 s):
+   **Damage-amplifying debuffs** (`DAMAGE_AMPLIFIERS`, e.g. Rogue **Hemorrhage**, +40% to Garrote and Rupture for 15 s since Forever's 2026-12-04 hotfix, +15% before; read from English tooltips, 40% for other languages):
    tracked per mob (`ampsByTarget`) from the player's casts, with the same `avoidJustBefore` / `OUTCOME_WINDOW` drop
    handling as builders and DoTs (a dodged/missed recast restores the earlier debuff). `tickMultiplier` combines
    `tickShape` with any active amplifier covering a tick's time (`when <= amp.expiresAt`), so remaining damage
