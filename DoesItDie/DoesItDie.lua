@@ -122,7 +122,8 @@ local GRASP = {
 }
 
 -- Debuffs the player puts on a mob that increase the damage of some of their DoTs on it. Bonus and duration are read
--- from the spell's description when possible (falling back to the defaults below for non-English clients). `affects`
+-- from the spell's description when possible (English here, other languages through Locale.lua's parseAmplifier;
+-- the defaults below for descriptions neither reads). `affects`
 -- is a name-keyed table in NAME_TABLES too, so localized spell names match through Locale.lua; `magic` covers every
 -- DoT that isn't Physical instead. Debuffs sharing a `slot` replace each other on a mob (default: their own name).
 -- `school`: the amplifier is a spell of that school (the Curses are Shadow, 32), so a melee avoid or an avoid in another
@@ -130,7 +131,7 @@ local GRASP = {
 local HEMORRHAGE_AFFECTS = { ["Garrote"] = true, ["Rupture"] = true }
 local DAMAGE_AMPLIFIERS = {
     -- Forever's hotfix of 2026-12-04 raised Hemorrhage's bonus to Garrote and Rupture from 15% to 40%
-    -- (foreverchanges.pro). English tooltips are read; the default is for clients whose tooltip isn't.
+    -- (foreverchanges.pro). English and German tooltips are read; the default is for clients whose tooltip isn't.
     ["Hemorrhage"] = { bonus = 0.40, duration = 15, affects = HEMORRHAGE_AFFECTS, class = "ROGUE" },
     -- Forever's Curse of the Elements: "Curses the target for 5 min, reducing Magic resistances by 60 and increasing
     -- Magic damage taken by 8%" (rank 3; Classic's only raised Fire and Frost). Forever has no Curse of Shadows.
@@ -484,10 +485,15 @@ local function parseAmplifier(desc, spec, spellID)
     if type(desc) == "string" and not isSecret(desc) then
         -- "take 15% increased Rupture damage" (Hemorrhage), "Magic damage taken by 8%" (Curse of the Elements)
         local pct = tonumber(desc:match("(%d+)%%%s+increased")) or tonumber(desc:match("damage taken by (%d+)%%"))
-        if pct and pct > 0 and pct <= 100 and spec.bonus > 0 then bonus = pct / 100 end
         local secs = tonumber(desc:match("[Ll]asts (%d+%.?%d*) sec"))
         local mins = tonumber(desc:match("for (%d+%.?%d*) min"))
         if not secs and mins then secs = mins * 60 end
+        -- Other languages' wording (Locale.lua), for whatever the English patterns didn't read
+        if not pct or not secs then
+            local localPct, localSecs = ns.locale.parseAmplifier(desc)
+            pct, secs = pct or localPct, secs or localSecs
+        end
+        if pct and pct > 0 and pct <= 100 and spec.bonus > 0 then bonus = pct / 100 end
         if secs and secs > 0 then duration = secs end
     end
     return 1 + bonus, duration

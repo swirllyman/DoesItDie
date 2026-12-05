@@ -111,9 +111,11 @@ local SPELLS = {
     [33] = { "Garrote", "Garrote the enemy, causing 240 damage over 18 sec, increased by your Attack Power. Must be stealthed and behind the target. Awards 1 combo points." },
     [34] = { "Rupture", "Finishing move that causes damage over time, increased by your Attack Power. Lasts longer per combo point:\\n1 point : 40 damage over 8 secs\\n5 points: 160 damage over 16 secs" },
     [35] = { "Hemorrhage", "An instant strike that deals 145% weapon damage (210% if a Dagger is equipped) and causes the target to take 40% increased Rupture and Garrote damage from the Rogue. Lasts 15 sec. Awards 1 Combo Points." },
-    -- Hemorrhage with a tooltip the English patterns can't read (as on a client in another language), so the
-    -- default bonus applies. Made-up German wording: Forever's real German tooltip isn't known yet.
+    -- Hemorrhage with a tooltip no pattern reads a bonus from (made-up wording), so the default bonus applies.
     [44] = { "Hemorrhage", "Ein sofortiger Schlag, der 145% Waffenschaden verursacht und den Schaden von Blutung und Erdrosseln des Schurken am Ziel erhöht. Hält 15 Sek. lang an." },
+    -- Forever's German Hemorrhage (in-game screenshot, 2026-12-05), and the same wording with another bonus.
+    [45] = { "Hemorrhage", "Ein sofortiger Stoß, der 145% Waffenschaden (oder bei Ausrüstung mit einem Dolch 210% Waffenschaden) verursacht und dafür sorgt, dass das Ziel durch den Schurken 40% mehr Schaden durch 'Blutung' und 'Erdrosseln' erleidet. Hält 15 Sek. lang an. Gewährt 1 Combopunkt." },
+    [46] = { "Hemorrhage", "Ein sofortiger Stoß, der 145% Waffenschaden (oder bei Ausrüstung mit einem Dolch 210% Waffenschaden) verursacht und dafür sorgt, dass das Ziel durch den Schurken 25% mehr Schaden durch 'Blutung' und 'Erdrosseln' erleidet. Hält 15 Sek. lang an. Gewährt 1 Combopunkt." },
     -- Forever's Curse of the Elements (rank 3) and a Curse that replaces it.
     [36] = { "Curse of the Elements", "Curses the target for 5 min, reducing Magic resistances by 60 and increasing Magic damage taken by 8%. Only one Curse per Warlock can be active on any one target." },
     -- Its rank 1 (4%, worded "increases") and rank 4 (10%), as foreverchanges.pro/spellbook/warlock lists them.
@@ -1371,6 +1373,13 @@ check("Rupture 5cp + Hemorrhage: 7 ticks x 1.40 + 1 unbuffed = 216", sim.marker(
 # (40% for 15 s since Forever's 2026-12-04 hotfix): same 320 as the English tooltip above.
 sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33); sim.cast(44)
 check("Unread Hemorrhage tooltip: default bonus, 5 ticks x 1.40 + 1 unbuffed = 320", sim.marker(), "320 dmg from 1 DoT(s)")
+
+# Forever's German tooltip is read (Locale_deDE.lua's parseAmplifier): 40% there; 25% in the variant shows the
+# number comes from the tooltip, not the default (5 x 40 x 1.25 + 40 = 290).
+sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33); sim.cast(45)
+check("German Hemorrhage tooltip (40% mehr Schaden): 320", sim.marker(), "320 dmg from 1 DoT(s)")
+sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33); sim.cast(46)
+check("German Hemorrhage tooltip read, not the default (25%): 290", sim.marker(), "290 dmg from 1 DoT(s)")
 
 # Per-mob isolation and class check.
 sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40)

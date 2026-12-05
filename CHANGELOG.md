@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Rogues: Hemorrhage's new 40% bonus.** Forever's hotfix of December 4 raised Hemorrhage's bonus to Garrote and Rupture from 15% to 40%. On English clients the addon reads the bonus from Hemorrhage's tooltip; on other languages, where it can't, it counted the old 15%, so the marker ran low while Hemorrhage was up. It now counts 40% there.
+- **Rogues: Hemorrhage's new 40% bonus.** Forever's hotfix of December 4 raised Hemorrhage's bonus to Garrote and Rupture from 15% to 40%. The addon reads the bonus from Hemorrhage's tooltip, now on German clients too. Other languages, where it can't, counted the old 15%, so the marker ran low while Hemorrhage was up; they now count 40%.
 
 ## v0.13.0
 
