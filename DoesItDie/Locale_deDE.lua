@@ -54,6 +54,8 @@ local NAMES = {
     ["Holy Fire"] = { "Heiliges Feuer" },
     ["Rip"] = { "Zerfetzen" },
     ["Rupture"] = { "Blutung" },
+    ["Garrote"] = { "Erdrosseln" },
+    ["Hemorrhage"] = { "Blutsturz" }, -- Forever's German tooltip (in-game, 2026-12-05)
     ["Siphon Life"] = { "Lebensentzug" },
     ["Rain of Fire"] = { "Feuerregen" },
     ["Hellfire"] = { "Höllenfeuer" },
@@ -81,6 +83,13 @@ end
 -- "Gewährt 1 Combopunkt." (Retail: "Gewährt für jeden Treffer 1 Combopunkt.")
 local function comboPointsAwarded(desc)
     return tonumber(desc:match("Gewährt[^%.]-(%d+) Combopunkt"))
+end
+
+-- Damage amplifiers, from Forever's German Hemorrhage (in-game, 2026-12-05): "..., dass das Ziel durch den Schurken
+-- 40% mehr Schaden durch 'Blutung' und 'Erdrosseln' erleidet. Hält 15 Sek. lang an." Only this wording is known:
+-- Curse of the Elements' German tooltip hasn't been seen, and if it isn't read its bonus comes from its rank ID.
+local function parseAmplifier(desc)
+    return tonumber(desc:match("(%d+)%%%s+mehr%s+Schaden")), tonumber(desc:match("Hält (%d+) Sek"))
 end
 
 -- German number formats to Lua's: "1.132" -> "1132", "7,1" -> "7.1".
@@ -425,5 +434,6 @@ ns.locale.register({
     parseDot = parseDot,
     isFinisher = isFinisher,
     comboPointsAwarded = comboPointsAwarded,
+    parseAmplifier = parseAmplifier,
     names = NAMES,
 })

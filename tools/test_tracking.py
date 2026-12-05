@@ -110,7 +110,12 @@ local SPELLS = {
     [30] = { "Entangling Roots", "Roots the target in place and causes 90 Nature damage over 18 sec. Damage caused may interrupt the effect. You may only have 1 target Rooted at a time." },
     [33] = { "Garrote", "Garrote the enemy, causing 240 damage over 18 sec, increased by your Attack Power. Must be stealthed and behind the target. Awards 1 combo points." },
     [34] = { "Rupture", "Finishing move that causes damage over time, increased by your Attack Power. Lasts longer per combo point:\\n1 point : 40 damage over 8 secs\\n5 points: 160 damage over 16 secs" },
-    [35] = { "Hemorrhage", "An instant strike that deals 100% weapon damage (145% if a Dagger is equipped) and causes the target to take 15% increased Rupture and Garrote damage from the Rogue. Lasts 15 sec. Awards 1 Combo Points." },
+    [35] = { "Hemorrhage", "An instant strike that deals 145% weapon damage (210% if a Dagger is equipped) and causes the target to take 40% increased Rupture and Garrote damage from the Rogue. Lasts 15 sec. Awards 1 Combo Points." },
+    -- Hemorrhage with a tooltip no pattern reads a bonus from (made-up wording), so the default bonus applies.
+    [44] = { "Hemorrhage", "Ein sofortiger Schlag, der 145% Waffenschaden verursacht und den Schaden von Blutung und Erdrosseln des Schurken am Ziel erhöht. Hält 15 Sek. lang an." },
+    -- Forever's German Hemorrhage (in-game screenshot, 2026-12-05), and the same wording with another bonus.
+    [45] = { "Hemorrhage", "Ein sofortiger Stoß, der 145% Waffenschaden (oder bei Ausrüstung mit einem Dolch 210% Waffenschaden) verursacht und dafür sorgt, dass das Ziel durch den Schurken 40% mehr Schaden durch 'Blutung' und 'Erdrosseln' erleidet. Hält 15 Sek. lang an. Gewährt 1 Combopunkt." },
+    [46] = { "Hemorrhage", "Ein sofortiger Stoß, der 145% Waffenschaden (oder bei Ausrüstung mit einem Dolch 210% Waffenschaden) verursacht und dafür sorgt, dass das Ziel durch den Schurken 25% mehr Schaden durch 'Blutung' und 'Erdrosseln' erleidet. Hält 15 Sek. lang an. Gewährt 1 Combopunkt." },
     -- Forever's Curse of the Elements (rank 3) and a Curse that replaces it.
     [36] = { "Curse of the Elements", "Curses the target for 5 min, reducing Magic resistances by 60 and increasing Magic damage taken by 8%. Only one Curse per Warlock can be active on any one target." },
     -- Its rank 1 (4%, worded "increases") and rank 4 (10%), as foreverchanges.pro/spellbook/warlock lists them.
@@ -1330,19 +1335,19 @@ check("Grasp naming a rank with no readable roots tooltip: not tracked, logged",
 sim.reset(); sim.learn(1062, 12); sim.cast(31); sim.advance(2); melee_on_player()
 check("Grasp roots use the size learned from cast roots of that rank", sim.marker(), "60 dmg from 1 DoT(s)")
 
-# 5. Damage-amplifying debuffs (Rogue Hemorrhage: +15% to Garrote and Rupture for 15s).
+# 5. Damage-amplifying debuffs (Rogue Hemorrhage: +40% to Garrote and Rupture for 15s).
 sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33)
 check("Garrote without Hemorrhage: 6 ticks x 40 = 240", sim.marker(), "240 dmg from 1 DoT(s)")
-sim.cast(35)  # 15s covers ticks at 3,6,9,12,15; tick 6 at 18s is unbuffed -> 5*40*1.15 + 40 = 270
-check("Hemorrhage applied right after Garrote: 5 ticks x 1.15 + 1 unbuffed = 270", sim.marker(), "270 dmg from 1 DoT(s)")
+sim.cast(35)  # 15s covers ticks at 3,6,9,12,15; tick 6 at 18s is unbuffed -> 5*40*1.40 + 40 = 320
+check("Hemorrhage applied right after Garrote: 5 ticks x 1.40 + 1 unbuffed = 320", sim.marker(), "320 dmg from 1 DoT(s)")
 check("  logged", "AMP Hemorrhage" in sim.log(), True)
 
 # Applied mid-Garrote after tick 1: covers all 5 remaining ticks (expires at 18.5s >= 18s).
 sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33)
 at(3.0); sim.hiddenHit(1)
 check("Garrote after tick 1 (no Hemo): 5 ticks x 40 = 200", sim.marker(), "200 dmg from 1 DoT(s)")
-at(3.5); sim.cast(35)  # 5*40*1.15 = 230
-check("Hemorrhage applied mid-Garrote: marker widens immediately to 230", sim.marker(), "230 dmg from 1 DoT(s)")
+at(3.5); sim.cast(35)  # 5*40*1.40 = 280
+check("Hemorrhage applied mid-Garrote: marker widens immediately to 280", sim.marker(), "280 dmg from 1 DoT(s)")
 
 # Dodged Hemorrhage is dropped; dodged recast keeps the earlier Hemorrhage.
 sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33)
@@ -1351,9 +1356,9 @@ at(3.5); sim.cast(35); at(3.55); sim.avoid("DODGE", 1)
 check("Hemorrhage dodged: dropped, Garrote stays 200", sim.marker(), "200 dmg from 1 DoT(s)")
 at(4.0); sim.cast(35); at(4.05); sim.hiddenHit(1)  # Hemorrhage lands
 at(5.0); sim.cast(35); at(5.05); sim.avoid("PARRY", 1)  # recast parried
-check("Hemorrhage recast parried: keeps earlier Hemorrhage (230)", sim.marker(), "230 dmg from 1 DoT(s)")
+check("Hemorrhage recast parried: keeps earlier Hemorrhage (280)", sim.marker(), "280 dmg from 1 DoT(s)")
 
-# Hemorrhage expires before the final tick: only ticks inside its window get +15%.
+# Hemorrhage expires before the final tick: only ticks inside its window get +40%.
 sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33); sim.cast(35)
 for t in (3.0, 6.0, 9.0, 12.0, 15.0):
     at(t); sim.hiddenHit(1)
@@ -1362,27 +1367,39 @@ check("After Hemorrhage expires: final Garrote tick is unbuffed (40)", sim.marke
 
 # Rupture (5cp, 8 ticks of 20 every 2s = 160) + Hemorrhage at t=0 (15s covers ticks 1..7 at 2..14s; tick 8 at 16s unbuffed).
 sim.reset(); sim.playerClass("ROGUE"); sim.learn("34x5", 20); sim.comboAPI(5); sim.cast(34); sim.cast(35)
-check("Rupture 5cp + Hemorrhage: 7 ticks x 1.15 + 1 unbuffed = 181", sim.marker(), "181 dmg from 1 DoT(s)")
+check("Rupture 5cp + Hemorrhage: 7 ticks x 1.40 + 1 unbuffed = 216", sim.marker(), "216 dmg from 1 DoT(s)")
+
+# A tooltip the English patterns can't read (another client language) falls back to the default bonus and duration
+# (40% for 15 s since Forever's 2026-12-04 hotfix): same 320 as the English tooltip above.
+sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33); sim.cast(44)
+check("Unread Hemorrhage tooltip: default bonus, 5 ticks x 1.40 + 1 unbuffed = 320", sim.marker(), "320 dmg from 1 DoT(s)")
+
+# Forever's German tooltip is read (Locale_deDE.lua's parseAmplifier): 40% there; 25% in the variant shows the
+# number comes from the tooltip, not the default (5 x 40 x 1.25 + 40 = 290).
+sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33); sim.cast(45)
+check("German Hemorrhage tooltip (40% mehr Schaden): 320", sim.marker(), "320 dmg from 1 DoT(s)")
+sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33); sim.cast(46)
+check("German Hemorrhage tooltip read, not the default (25%): 290", sim.marker(), "290 dmg from 1 DoT(s)")
 
 # Per-mob isolation and class check.
 sim.reset(); sim.playerClass("ROGUE"); sim.learn(33, 40)
 sim.target("A"); sim.cast(33); sim.cast(35)
 sim.target("B"); sim.cast(33)
-check("Hemorrhage on mob A does not buff Garrote on mob B", (sim.markerOn("A"), sim.markerOn("B")), ("270 dmg", "240 dmg"))
+check("Hemorrhage on mob A does not buff Garrote on mob B", (sim.markerOn("A"), sim.markerOn("B")), ("320 dmg", "240 dmg"))
 
-# Mixed combat learning: 1 unbuffed tick (1.0) + 3 Hemorrhage ticks (3 * 1.15) = 4.45 factors; 178 / 4.45 = 40 baseline.
+# Mixed combat learning: 1 unbuffed tick (1.0) + 3 Hemorrhage ticks (3 * 1.40) = 5.2 factors; 208 / 5.2 = 40 baseline.
 sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.cast(33)
 at(3.0); sim.hiddenHit(1)  # unbuffed tick 1 (factor 1.0)
 at(3.5); sim.cast(35)      # Hemorrhage applied (expires 18.5)
 for t in (6.0, 9.0, 12.0):
-    at(t); sim.hiddenHit(1)  # 3 buffed ticks (factor 1.15 each)
+    at(t); sim.hiddenHit(1)  # 3 buffed ticks (factor 1.40 each)
 check("Meter: mixed unbuffed + Hemorrhage Garrote ticks learn unbuffed baseline (40)",
-      (sim.meter(33, 178), sim.learned(33)), (1, 40))
+      (sim.meter(33, 208), sim.learned(33)), (1, 40))
 
-# Readable ticks under Hemorrhage divide out the 1.15x so learned baseline stays unbuffed.
+# Readable ticks under Hemorrhage divide out the 1.40x so learned baseline stays unbuffed.
 sim.reset(); base = sim.time(); sim.playerClass("ROGUE"); sim.learn(33, 40); sim.cast(33); sim.cast(35)
-at(3.0); sim.hit(46, 1)
-check("Readable Garrote tick under Hemorrhage (46) learns unbuffed baseline (40)", sim.learned(33), 40)
+at(3.0); sim.hit(56, 1)
+check("Readable Garrote tick under Hemorrhage (56) learns unbuffed baseline (40)", sim.learned(33), 40)
 
 # 6. Curse of the Elements (Forever: +8% Magic damage taken for 5 min) amplifies every non-Physical DoT.
 # Corruption: 4 ticks of 25 every 3s = 100; Immolate: 5 ticks of 20 = 100.

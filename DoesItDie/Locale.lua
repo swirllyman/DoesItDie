@@ -8,6 +8,7 @@
 --         parseDot = function(desc, comboPoints) ... end,   -- same returns as parseDot in DoesItDie.lua
 --         isFinisher = function(desc) ... end,              -- a combo point finisher ("Finishing move")
 --         comboPointsAwarded = function(desc) ... end,      -- N from "Awards N combo point", or nil
+--         parseAmplifier = function(desc) ... end,          -- a damage amplifier's percent and seconds, each or nil
 --         names = { ["Rip"] = { "Zerfetzen" }, ... },       -- English name -> names in this language
 --         label = "Deutsch",                                -- the language's own name (Window language list)
 --         strings = { ["Live preview"] = "Vorschau", ... }, -- the options window's text: English -> this language
@@ -151,6 +152,17 @@ function L.isFinisher(desc)
         if language.isFinisher and language.isFinisher(desc) then return true end
     end
     return false
+end
+
+-- A damage amplifier's bonus in percent and its duration in seconds (DAMAGE_AMPLIFIERS in DoesItDie.lua), from the
+-- first registered language that reads either; each may be nil.
+function L.parseAmplifier(desc)
+    for _, language in ipairs(L.languages) do
+        if language.parseAmplifier then
+            local pct, secs = language.parseAmplifier(desc)
+            if pct or secs then return pct, secs end
+        end
+    end
 end
 
 function L.comboPointsAwarded(desc)
