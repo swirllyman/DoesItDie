@@ -251,19 +251,21 @@ end
 local function rescaleOldRatios()
     if not ability or not ability.info.rendAndTear or not (ns.tracking and ns.tracking.rendAndTearRank) then return end
     db.rendAndTearScaled = db.rendAndTearScaled or {}
-    if db.rendAndTearScaled.execute then return end
-    local rank, factor = ns.tracking.rendAndTearRank()
-    if rank == nil then return end
-    db.rendAndTearScaled.execute = true
-    if factor == 1 or not db.execRatios then return end
+    local rank = ns.tracking.rendAndTearRank()
+    if rank == nil or not ns.tracking.rendAndTearMigrate then return end
+    -- Once, by the whole bonus; again by guess / real when a guessed rank is read for real (TALENT.migrateRAT).
+    local by, entry = ns.tracking.rendAndTearMigrate(db.rendAndTearScaled.execute)
+    if not by then return end
+    db.rendAndTearScaled.execute = entry
+    if by == 1 or not db.execRatios then return end
     local ids = { [ability.spellID] = true }
     for _, id in ipairs(ability.info.ids) do ids[id] = true end
     for id in pairs(ids) do
         local saved = db.execRatios[id]
         if saved and saved.ratio then
             ns.trace(string.format("EXEC Rend and Tear: learned ratio %d %.3f -> %.3f", id, saved.ratio,
-                saved.ratio / factor))
-            saved.ratio = math.floor(saved.ratio / factor * 1000 + 0.5) / 1000
+                saved.ratio * by))
+            saved.ratio = math.floor(saved.ratio * by * 1000 + 0.5) / 1000
         end
     end
 end

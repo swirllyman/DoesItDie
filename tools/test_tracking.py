@@ -179,7 +179,8 @@ function api.reset(waitMode, estimateDuringCast)
     ComboFrame = nil
     playerClass = "DRUID"
     talentRank, TALENT.known, TALENT.readAt, db.rendAndTearScaled, db.talentScaled = nil, {}, -math.huge, nil, nil
-    otherTalents, TALENT.buffs, TALENT.armed = {}, {}, nil
+    otherTalents, TALENT.buffs, TALENT.armed, TALENT.source = {}, {}, nil, nil
+    C_Traits, C_ClassTalents, C_Spell = nil, nil, nil
     channelInfo = nil
     channel.pending, channel.recent, channel.dot = nil, nil, nil
     log = {}
@@ -189,7 +190,7 @@ function api.learn(spellID, perTick) db.ticks[spellID] = perTick end
 -- old learned sizes that hold the bonus (TALENT.rescaleLearned).
 function api.talent(rank, migrate)
     talentRank, TALENT.readAt = rank, -math.huge
-    if not migrate then db.rendAndTearScaled = setmetatable({}, { __index = function() return true end }) end
+    if not migrate then db.rendAndTearScaled = setmetatable({}, { __index = function() return { sure = true } end }) end
 end
 -- Other talents' ranks: name, rank, ... (the talent tree becomes readable). `migrate` as for api.talent.
 function api.talents(...)
@@ -199,6 +200,34 @@ function api.talents(...)
     TALENT.readAt = -math.huge
     db.talentScaled = setmetatable({}, { __index = function() return true end })
 end
+-- Forever's trait tree (C_Traits, as its talent window reads it): name -> rank; nil takes it away. Node 1 holds
+-- Rend and Tear by spell ID (overrideName empty), node 2 a two-choice node with Soul Siphon active, the rest by name.
+function api.traits(ranks)
+    if not ranks then C_Traits, C_ClassTalents, C_Spell = nil, nil, nil; return end
+    C_Spell = { GetSpellName = function(id) if id == 1223246 then return "Rend and Tear" end end }
+    C_ClassTalents = { GetActiveConfigID = function() return 7 end }
+    local nodes = {
+        [1] = { entryIDs = { 11 }, activeRank = ranks["Rend and Tear"] or 0 },
+        [2] = { entryIDs = { 21, 22 }, activeRank = ranks["Soul Siphon"] or 0,
+            activeEntry = (ranks["Soul Siphon"] or 0) > 0 and { entryID = 22, rank = ranks["Soul Siphon"] } or nil },
+        [3] = { entryIDs = { 31 }, activeRank = ranks["Fire Power"] or 0 },
+    }
+    local definitions = { [11] = { spellID = 1223246, overrideName = "" }, [21] = { overrideName = "Nightfall" },
+        [22] = { overrideName = "Soul Siphon" }, [31] = { overrideName = "Fire Power" } }
+    C_Traits = {
+        GetConfigInfo = function(id) if id == 7 then return { treeIDs = { 70 } } end end,
+        GetTreeNodes = function() return { 1, 2, 3 } end,
+        GetNodeInfo = function(_, nodeID) return nodes[nodeID] end,
+        GetEntryInfo = function(_, entryID) return { definitionID = entryID } end,
+        GetDefinitionInfo = function(id) return definitions[id] end,
+    }
+    talentRank = nil -- the old API reads nothing, as on Forever
+    TALENT.readAt = -math.huge
+    db.talentScaled = setmetatable({}, { __index = function() return true end })
+    db.rendAndTearScaled = setmetatable({}, { __index = function() return { sure = true } end })
+end
+-- A spell rescaled by an earlier build with the rank 1 guess (db.rendAndTearScaled[spellID] = true).
+function api.ratGuessed(spellID) db.rendAndTearScaled = { [spellID] = true } end
 function api.migrateTalents() db.talentScaled = {} end
 -- What an execute hit of `name` (English) in `school` gets on the target now.
 function api.hitFactor(name, school)
@@ -322,7 +351,8 @@ end
 return api
 """
 
-sim = LuaRuntime(unpack_returned_tuples=True).execute(HARNESS)
+LUA = LuaRuntime(unpack_returned_tuples=True)
+sim = LUA.execute(HARNESS)
 failures = 0
 
 
@@ -1470,7 +1500,7 @@ check("  logged", "learned size 2 15.0 -> 13.0" in sim.log(), True)
 sim.cast(2)
 check("  not again at the next cast", round(sim.learned(2), 2), 13.04)
 sim.reset(); sim.learn("4x5", 26); sim.learn("4x3", 23); sim.talent(5, True); sim.comboAPI(5); sim.cast(4)
-check("  every combo point key of the spell", (round(sim.learned("4x5"), 1), round(sim.learned("4x3"), 1)), (22.6, 20))
+check("  every combo point key of the spell", (round(sim.learned("4x5"), 1), round(sim.learned("4x3"), 1)), (22.6, 20.0))
 sim.reset(); sim.learn(2, 15); sim.talent(0, True); sim.cast(2)
 check("  rank 0: left alone", sim.learned(2), 15)
 sim.reset(); sim.learn(2, 15); sim.cast(2)
@@ -1487,6 +1517,29 @@ sim.target("other")
 check("  not on another mob", sim.biteFactor(), "1.00 false")
 sim.target("mob"); at(9.5)
 check("  Rake expired: none", sim.biteFactor(), "1.00 false")
+
+def traits(ranks):
+    sim.traits(LUA.table_from(ranks))
+
+
+# Forever's talents are traits (its talent window reads C_Traits); in game the old API read nothing and Rend and
+# Tear fell back to rank 1 (log 2026-12-07). Read from the trait tree: by spell ID, by name, a choice node's entry.
+sim.reset(); traits({"Rend and Tear": 5}); sim.learn(2, 13); sim.cast(2)
+check("Trait tree: Rend and Tear 5/5 by spell ID, Rake 3 x 13 x 1.15 = 45", sim.marker(), "45 dmg from 1 DoT(s)")
+check("  logged", ("TALENT tree: trait config 7, 3 nodes, 4 entries" in sim.log(),
+    "TALENT Rend and Tear rank 5 (trait tree): +15%" in sim.log()), (True, True))
+# A size divided by the rank 1 guess (1.03) before the tree could be read: corrected to the real rank's bonus once.
+sim.reset(); traits({"Rend and Tear": 5}); sim.ratGuessed(2); sim.learn(2, 14.56); sim.cast(2)
+check("  a size divided by the rank 1 guess is corrected once: 14.56 x 1.03 / 1.15", round(sim.learned(2), 2), 13.04)
+sim.cast(2)
+check("  and only once", round(sim.learned(2), 2), 13.04)
+sim.reset(); traits({"Rend and Tear": 0}); sim.learn(2, 13); sim.cast(2)
+check("  rank 0 there: 39", sim.marker(), "39 dmg from 1 DoT(s)")
+sim.reset(); sim.playerClass("WARLOCK"); traits({"Soul Siphon": 3}); sim.learn(1, 25); sim.cast(1)
+sim.cast(26); sim.channelStart(26, 5)
+check("  Soul Siphon 3/3 as a choice node's active entry: 100 + 255 x 1.12 = 386", sim.marker(), "386 dmg from 2 DoT(s)")
+sim.reset(); sim.playerClass("MAGE"); traits({"Fire Power": 2}); sim.cast(51)
+check("  Fire Power 2/3 by name: 60 x 1.02 = 61", sim.marker(), "61 dmg from 1 DoT(s)")
 
 # 5c. Talents whose bonus comes and goes (TALENT in DoesItDie.lua).
 def show(label, expected):

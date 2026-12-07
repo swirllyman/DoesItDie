@@ -240,11 +240,17 @@ Consequences for the design:
    - **Improved Kidney Shot** (rogue): an amplifier (`DAMAGE_AMPLIFIERS["Kidney Shot"]`, `talent`): +5% per rank to
      Garrote, Rupture and the Eviscerate icon for the stun's seconds at the points spent (`TALENT.durationForPoints`;
      a stun-immune mob that reports no IMMUNE keeps it, errs high). No amplifier at rank 0.
-   Ranks: one walk of the talent tree by English name (or the client's name for a `spellID`, Rend and Tear only), else
-   `IsPlayerSpell` on that ID = rank 1; reread every 5 s, `TALENT` in the log; other languages count the others as 0.
+   Ranks: Forever's talents are traits (its talent window, `Blizzard_PlayerSpells/Camelot`, reads `C_Traits` through
+   the spec group's combat config), so `TALENT.readTraits` walks the active config's nodes (`C_ClassTalents.
+   GetActiveConfigID`, else `C_SpecializationInfo.GetCombatConfigIDForSpecGroup`): each entry's definition by spell ID
+   or name, the rank from the node's active entry (or its only one). The old talent API (`GetTalentInfo`, else
+   `C_SpecializationInfo.GetTalentInfo`) is the fallback: in game (2026-12-07, druid) it read nothing and Rend and Tear
+   fell back to `IsPlayerSpell` = rank 1. `TALENT tree: ...` in the log says which source read it. A size or Bite ratio
+   divided by that guess is corrected by guess / real once the rank is read (`TALENT.migrateRAT`). Reread every 5 s,
+   `TALENT` in the log; by English name (or the client's name for a `spellID`), so other languages count most as 0.
    Execute hits (`ns.tracking.hitFactor`) also take our amplifiers that name them (not Curse of the Elements: Shadowburn
    stays low on purpose). Each cast's expected hit includes the factor at send, so learned ratios stay unbuffed.
-   Unverified in-game: the talent lookups, that these bonuses apply when a tick lands (not snapshotted at the cast),
+   Unverified in-game: the trait tree walk, that these bonuses apply when a tick lands (not snapshotted at the cast),
    and that Forever's tooltips leave them out. A trigger or ability that misses still starts its buff (errs high for
    its seconds). Left out on purpose (proc chances, crits or other state the addon can't see): Shadow Weaving,
    Improved Scorch, Improved Shadow Bolt, Improved Mind Flay, Moonkin Form, Lone Wolf, Demonic Sacrifice, Master

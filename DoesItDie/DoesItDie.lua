@@ -199,6 +199,7 @@ local TALENT = {
     },
     buffs = {},     -- source name -> { name, factor, school, spells, startAt, expiresAt }: buffs running now
     known = {},     -- talent name -> rank last read
+    how = {},       -- talent name -> how that rank was found
     readAt = -math.huge,
 }
 -- Wrack (Forever warlock talent, a channel; issue #80): "While channeling, your Siphon Life, Corruption, and Bane of
@@ -632,27 +633,23 @@ end
 -- tree by name (English, or the client's name for a talent with a `spellID`). Not found in a readable tree: 0. With
 -- no readable tree, a `spellID` known to IsPlayerSpell counts as rank 1 (errs low); otherwise unknown (absent).
 function TALENT.readRanks(class)
-    local wanted, found, how = {}, {}, {}
+    local wanted, wantedByID, found, how = {}, {}, {}, {}
     for _, def in ipairs(TALENT.list) do
         if def.class == class then
             wanted[def.name] = def
+            if def.spellID then wantedByID[def.spellID] = def end
             local localName = def.spellID and C_Spell and TALENT.call(C_Spell.GetSpellName, def.spellID)
             if type(localName) == "string" and not isSecret(localName) then wanted[localName] = def end
         end
     end
-    local tabs = TALENT.call(GetNumTalentTabs)
-    local treeRead = type(tabs) == "number" and not isSecret(tabs) and type(GetTalentInfo) == "function"
-    if treeRead then
-        for tab = 1, tabs do
-            local count = TALENT.call(GetNumTalents, tab)
-            for index = 1, (type(count) == "number" and not isSecret(count)) and count or 0 do
-                local name, _, _, _, rank = TALENT.call(GetTalentInfo, tab, index)
-                local def = type(name) == "string" and not isSecret(name) and wanted[name]
-                if def and type(rank) == "number" and not isSecret(rank) then
-                    found[def.name], how[def.name] = rank, "talent tree"
-                end
-            end
-        end
+    -- Forever's talent window is the trait system (Blizzard_PlayerSpells/Camelot reads C_Traits through the spec
+    -- group's combat config); the old talent API is the fallback. In game (2026-12-07, druid) the old one read
+    -- nothing, so Rend and Tear fell back to IsPlayerSpell's rank 1.
+    local source = TALENT.readTraits(wanted, wantedByID, found, how)
+        or TALENT.readTalentAPI(wanted, wantedByID, found, how)
+    if source ~= TALENT.source then
+        TALENT.source = source
+        trace("TALENT tree: " .. (source or "unreadable (no trait config, no talent API)"))
     end
     for _, def in pairs(wanted) do
         if found[def.name] == nil then
@@ -661,12 +658,100 @@ function TALENT.readRanks(class)
                 found[def.name], how[def.name] = 1, "spell known, rank unread"
             elseif known == false then
                 found[def.name], how[def.name] = 0, "spell not known"
-            elseif treeRead then
+            elseif source then
                 found[def.name], how[def.name] = 0, "not in the talent tree"
             end
         end
     end
     return found, how
+end
+
+-- One talent found in a tree: the highest rank seen for it wins (a talent can sit in more than one node).
+function TALENT.found(def, rank, source, found, how)
+    if def and type(rank) == "number" and not isSecret(rank) and rank >= (found[def.name] or 0) then
+        found[def.name], how[def.name] = rank, source
+    end
+end
+
+-- The trait tree of the active spec group: every node's entries, by the definition's spell (ID or name). A node's
+-- rank goes to its active entry, or to its only entry. Returns how it was read (for the log), or nil.
+function TALENT.readTraits(wanted, wantedByID, found, how)
+    if not (C_Traits and C_Traits.GetConfigInfo) then return nil end
+    local ok, result = pcall(function()
+        local configID = C_ClassTalents and TALENT.call(C_ClassTalents.GetActiveConfigID)
+        if type(configID) ~= "number" and C_SpecializationInfo then
+            local group = TALENT.call(C_SpecializationInfo.GetActiveSpecGroup)
+            configID = TALENT.call(C_SpecializationInfo.GetCombatConfigIDForSpecGroup, group or 1)
+        end
+        if type(configID) ~= "number" or isSecret(configID) then return nil end
+        local config = TALENT.call(C_Traits.GetConfigInfo, configID)
+        if type(config) ~= "table" or type(config.treeIDs) ~= "table" then return nil end
+        local nodes, entries = 0, 0
+        for _, treeID in ipairs(config.treeIDs) do
+            for _, nodeID in ipairs(TALENT.call(C_Traits.GetTreeNodes, treeID) or {}) do
+                local node = TALENT.call(C_Traits.GetNodeInfo, configID, nodeID)
+                if type(node) == "table" and type(node.entryIDs) == "table" then
+                    nodes = nodes + 1
+                    for _, entryID in ipairs(node.entryIDs) do
+                        local entry = TALENT.call(C_Traits.GetEntryInfo, configID, entryID)
+                        local definition = type(entry) == "table" and entry.definitionID
+                            and TALENT.call(C_Traits.GetDefinitionInfo, entry.definitionID)
+                        if type(definition) == "table" then
+                            entries = entries + 1
+                            local spellID = definition.spellID
+                            local name = definition.overrideName
+                            if (type(name) ~= "string" or name == "") and spellID and C_Spell then
+                                name = TALENT.call(C_Spell.GetSpellName, spellID)
+                            end
+                            local def = (spellID and wantedByID[spellID]) or (type(name) == "string" and wanted[name])
+                            if def then
+                                local rank = 0
+                                local active = node.activeEntry
+                                if type(active) == "table" and active.entryID == entryID then
+                                    rank = active.rank or node.activeRank or 0
+                                elseif #node.entryIDs == 1 then
+                                    rank = node.activeRank or node.currentRank or 0
+                                end
+                                TALENT.found(def, rank, "trait tree", found, how)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if nodes == 0 then return nil end
+        return string.format("trait config %d, %d nodes, %d entries", configID, nodes, entries)
+    end)
+    return ok and result or nil
+end
+
+-- The old talent API: GetTalentInfo(tab, index) (Classic's; name and rank first and fifth), else
+-- C_SpecializationInfo.GetTalentInfo{ specializationIndex, talentIndex } (a table). Returns how, or nil.
+function TALENT.readTalentAPI(wanted, wantedByID, found, how)
+    local tabs = TALENT.call(GetNumTalentTabs)
+    if type(tabs) ~= "number" or isSecret(tabs) then return nil end
+    local modern = C_SpecializationInfo and C_SpecializationInfo.GetTalentInfo
+    if type(GetTalentInfo) ~= "function" and type(modern) ~= "function" then return nil end
+    local read = 0
+    for tab = 1, tabs do
+        local count = TALENT.call(GetNumTalents, tab)
+        for index = 1, (type(count) == "number" and not isSecret(count)) and count or 0 do
+            local name, rank, spellID
+            if type(GetTalentInfo) == "function" then
+                local _
+                name, _, _, _, rank = TALENT.call(GetTalentInfo, tab, index)
+            else
+                local info = TALENT.call(modern, { specializationIndex = tab, talentIndex = index })
+                if type(info) == "table" then name, rank, spellID = info.name, info.rank, info.spellID end
+            end
+            if type(name) == "string" and not isSecret(name) then
+                read = read + 1
+                TALENT.found((spellID and wantedByID[spellID]) or wanted[name], rank, "talent tree", found, how)
+            end
+        end
+    end
+    if read == 0 then return nil end
+    return string.format("talent API, %d talents", read)
 end
 
 -- A talent's rank: 0 for another class's or one that couldn't be read. Reread at most every 5 s; the last read is
@@ -684,6 +769,7 @@ function TALENT.rank(def)
                 trace(string.format("TALENT %s rank %d (%s): +%g%%%s", name, rank, how[name],
                     math.min(rank, d.ranks) * d.perRank * 100, d.kind == "count" and " per effect" or ""))
                 TALENT.known[name] = rank
+                TALENT.how[name] = how[name]
             end
         end
     end
@@ -903,15 +989,31 @@ end
 -- today's factor, once (db.rendAndTearScaled). A count talent (Soul Siphon, Fire Power) gave each tick a different
 -- bonus, so the spell's learned sizes are forgotten once instead (db.talentScaled), the first time it's cast with
 -- the talent known and learned; it falls back to its tooltip (errs low) until it learns again.
+-- A guessed rank (IsPlayerSpell's rank 1, the talent tree unread) is corrected once the tree is read: what was
+-- divided by the guess is multiplied back by guess / real (the bonus was the real one all along). Each spell's entry
+-- is { factor, sure }; `true`, from before entries kept their factor, was always the rank 1 guess (the old talent
+-- API never read Forever's traits, log 2026-12-07).
+function TALENT.migrateRAT(entry, factor)
+    local sure = TALENT.how["Rend and Tear"] ~= "spell known, rank unread"
+    if entry == true then entry = { factor = 1 + TALENT.def("Rend and Tear").perRank, sure = false } end
+    if entry == nil then return 1 / factor, { factor = factor, sure = sure } end
+    if not entry.sure and sure and entry.factor ~= factor then
+        return entry.factor / factor, { factor = factor, sure = true }
+    end
+    return nil
+end
+
 function TALENT.rescaleLearned(spellID, factor)
     db.rendAndTearScaled = db.rendAndTearScaled or {}
-    if db.rendAndTearScaled[spellID] or TALENT.known["Rend and Tear"] == nil then return end
-    db.rendAndTearScaled[spellID] = true
-    if factor == 1 then return end
+    if TALENT.known["Rend and Tear"] == nil then return end
+    local by, entry = TALENT.migrateRAT(db.rendAndTearScaled[spellID], factor)
+    if not by then return end
+    db.rendAndTearScaled[spellID] = entry
+    if by == 1 then return end
     TALENT.eachLearnedKey(spellID, function(key, size)
-        db.ticks[key] = size / factor
+        db.ticks[key] = size * by
         trace(string.format("TALENT Rend and Tear: learned size %s %.1f -> %.1f (the bonus is applied on top now)",
-            tostring(key), size, size / factor))
+            tostring(key), size, size * by))
     end)
 end
 
@@ -2830,6 +2932,13 @@ end
 -- The second value says whether a bleed was found (for the log). Others' bleeds can't be seen: errs low.
 function ns.tracking.rendAndTearFactor(unit)
     return TALENT.bleedingFactor(unitKey(unit or "target"))
+end
+
+-- For Execute.lua's Bite ratio: how much to rescale an old ratio given its saved entry, and the entry to save (nil:
+-- leave it). See TALENT.migrateRAT.
+function ns.tracking.rendAndTearMigrate(entry)
+    local _, factor = ns.tracking.rendAndTearRank()
+    return TALENT.migrateRAT(entry, factor)
 end
 
 -- Rend and Tear's rank (nil while it couldn't be read; 0 for other classes) and its whole factor.
