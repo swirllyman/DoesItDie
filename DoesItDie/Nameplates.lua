@@ -59,11 +59,13 @@ local function call(fn, ...)
     return describe(pcall(fn, ...))
 end
 
--- Platynator hides Blizzard's UnitFrame and draws its own display frames (40 per style, preallocated),
--- parented to "NamePlate<i>" or, when that doesn't exist yet at creation (as in Forever), to UIParent. The
--- active one for a unit is shown with .unit = the nameplate unit token; its .widgets list holds the health
--- widget (details.kind == "health") with the real StatusBar in .statusBar. Displays are found by scanning
--- UIParent's and the plate's children, cached, and rescanned (throttled) when a unit has none.
+-- Platynator hides Blizzard's UnitFrame and draws its own display frames (40 per style, preallocated, one per
+-- NamePlate<i>), parented to "NamePlate<i>" or, when that doesn't exist yet at creation (as in Forever), to UIParent.
+-- The active one for a unit is shown with .unit = the nameplate unit token and anchored to the unit's plate
+-- (NameplateMixin:Install: SetPoint("CENTER", nameplate, ...)); its .widgets list holds the health widget
+-- (details.kind == "health") with the real StatusBar in .statusBar. From Platynator's source (release 554,
+-- Display/Initialize.lua, Nameplate.lua, Widgets.lua). Displays are found by scanning UIParent's and the plate's
+-- children, cached, and rescanned (throttled) when a unit has none.
 local platyDisplays = {}
 local platyLastScan = -math.huge
 local PLATY_RESCAN_INTERVAL = 2
@@ -80,27 +82,77 @@ local function scanPlatyDisplays(plate)
     end
 end
 
-local function platyBarFor(unit)
-    for display in pairs(platyDisplays) do
-        if display.unit == unit and display:IsShown() and type(display.widgets) == "table" then
-            for _, widget in ipairs(display.widgets) do
-                if type(widget.details) == "table" and widget.details.kind == "health" and widget.statusBar then
-                    return widget.statusBar
-                end
-            end
+-- Whether a display sits on this plate: anchored to it, or (anchor unreadable) a child of it. A display that still
+-- claims the unit but hangs elsewhere (another plate, UIParent's center) is stale, and its bar would put our marker
+-- "floating in space" (CurseForge report, 2026-12-07).
+local function platyOnPlate(display, plate)
+    local ok, _, relativeTo = pcall(display.GetPoint, display, 1)
+    if ok and type(relativeTo) == "table" then return relativeTo == plate end
+    local okParent, parent = pcall(display.GetParent, display)
+    return okParent and parent == plate
+end
+
+local function platyHealthBar(display)
+    if type(display.widgets) ~= "table" then return nil end
+    for _, widget in ipairs(display.widgets) do
+        if type(widget) == "table" and type(widget.details) == "table" and widget.details.kind == "health"
+            and widget.statusBar and widget:IsShown() then
+            return widget.statusBar
         end
+    end
+end
+
+-- Platynator's health bar for this plate's unit. Looks only at displays showing the unit and sitting on the plate.
+local function platyBarFor(plate, unit)
+    for display in pairs(platyDisplays) do
+        local ok, bar = pcall(function()
+            if display.unit ~= unit or not display:IsShown() or not platyOnPlate(display, plate) then return nil end
+            return platyHealthBar(display)
+        end)
+        if ok and bar then return bar end
     end
 end
 
 local function findPlatynatorBar(plate, unit)
     if not (Platynator and unit) then return nil end
-    local bar = platyBarFor(unit)
+    local bar = platyBarFor(plate, unit)
     if bar then return bar end
     local now = GetTime()
     if now - platyLastScan < PLATY_RESCAN_INTERVAL then return nil end
     platyLastScan = now
     scanPlatyDisplays(plate)
-    return platyBarFor(unit)
+    return platyBarFor(plate, unit)
+end
+
+-- For /did plates: every Platynator display claiming the unit, and why it is or isn't used.
+local function screenRect(region, label)
+    local okRect, left, bottom, width, height = pcall(region.GetRect, region)
+    local okScale, scale = pcall(region.GetEffectiveScale, region)
+    if okRect and okScale and type(left) == "number" and type(scale) == "number" and not isSecret(left)
+        and not isSecret(scale) then
+        return string.format("%s=%.0f,%.0f %.0fx%.0f", label, left * scale, bottom * scale, width * scale, height * scale)
+    end
+    return label .. "=?"
+end
+
+local function platyProbe(plate, unit)
+    local lines = { screenRect(plate, "plateScreen") }
+    for display in pairs(platyDisplays) do
+        if display.unit == unit then
+            local _, point, relativeTo = pcall(display.GetPoint, display, 1)
+            local where = relativeTo == plate and "plate" or (relativeTo == UIParent and "UIParent")
+                or (type(relativeTo) == "table" and (relativeTo.GetName and relativeTo:GetName() or "other"))
+                or tostring(relativeTo)
+            local parent = display:GetParent()
+            local bar = platyHealthBar(display)
+            local rect = bar and screenRect(bar, "barScreen") or "no health widget"
+            table.insert(lines, string.format("{shown=%s visible=%s parent=%s anchor=%s:%s onPlate=%s %s}",
+                tostring(display:IsShown()), tostring(display:IsVisible()),
+                parent == plate and "plate" or (parent == UIParent and "UIParent" or "other"), tostring(point), where,
+                tostring(platyOnPlate(display, plate)), rect))
+        end
+    end
+    return table.concat(lines, " ")
 end
 
 -- False only when the bar is known to be hidden or fully transparent, e.g. a plate addon took over and parked or
@@ -760,6 +812,7 @@ local function probePlate(unit, index)
             if display.unit then table.insert(units, tostring(display.unit) .. (display:IsShown() and "" or "(hidden)")) end
         end
         table.insert(parts, "platyDisplays=" .. known .. " units=" .. table.concat(units, ","))
+        table.insert(parts, "platyForUnit=" .. select(2, pcall(platyProbe, plate, unit)))
         local childCount = select("#", plate:GetChildren())
         table.insert(parts, "plateChildren=" .. childCount)
     end
