@@ -204,6 +204,7 @@ end
 -- Forever's trait tree (C_Traits, as its talent window reads it): name -> rank; nil takes it away. Node 1 holds
 -- Rend and Tear by spell ID (overrideName empty), node 2 a two-choice node with Soul Siphon active, the rest by name.
 function api.traits(ranks)
+    C_SpecializationInfo = nil
     if not ranks then C_Traits, C_ClassTalents, C_Spell = nil, nil, nil; return end
     C_Spell = { GetSpellName = function(id) if id == 1223246 then return "Rend and Tear" end end }
     C_ClassTalents = { GetActiveConfigID = function() return 7 end }
@@ -235,6 +236,22 @@ function api.knowsSpell(id, known) knownSpells[id] = known end
 function api.talentStatus() local out = {}; local p = print; print = function(l) out[#out + 1] = l end
     TALENT.status(); print = p; return table.concat(out, "\\n") end
 function api.ratGuessed(spellID) db.rendAndTearScaled = { [spellID] = true } end
+-- A spell rescaled while a rank 0 read was taken as sure (2026-12-08 build).
+function api.ratSureOne(spellID) db.rendAndTearScaled = { [spellID] = { factor = 1, sure = true } } end
+-- A second config, the spec group's combat config (id 8), where every talent reads 0, as in game on 2026-12-08.
+function api.emptyCombatConfig()
+    C_SpecializationInfo = { GetActiveSpecGroup = function() return 2 end,
+        GetCombatConfigIDForSpecGroup = function(group) return 8 end }
+    local info = C_Traits.GetConfigInfo
+    local node = C_Traits.GetNodeInfo
+    C_Traits.GetConfigInfo = function(id) if id == 8 then return { treeIDs = { 70 } } end return info(id) end
+    C_Traits.GetNodeInfo = function(configID, nodeID)
+        local n = node(configID, nodeID)
+        if configID == 8 and n then return { entryIDs = n.entryIDs, activeRank = 0 } end
+        return n
+    end
+    TALENT.readAt = -math.huge
+end
 function api.migrateTalents() db.talentScaled = {} end
 -- What an execute hit of `name` (English) in `school` gets on the target now.
 function api.hitFactor(name, school)
@@ -1546,10 +1563,21 @@ sim.reset(); traits({"Rend and Tear": 0, "current": 4}); sim.learn(2, 13); sim.c
 check("  activeRank 0 but currentRank 4: Rake 3 x 13 x 1.12 = 44", sim.marker(), "44 dmg from 1 DoT(s)")
 sim.reset(); traits({"Rend and Tear": 0}); sim.knowsSpell(1223246, True); sim.learn(2, 13); sim.cast(2)
 check("  the tree says 0 but the spell is known: rank 1 (40)", sim.marker(), "40 dmg from 1 DoT(s)")
+# In game (2026-12-08) one session read Rend and Tear 0 from config 10494469 and, after a /reload, 5 from 759569:
+# both configs are read and the highest rank wins.
+sim.reset(); traits({"Rend and Tear": 5}); sim.emptyCombatConfig(); sim.learn(2, 13); sim.cast(2)
+check("  the combat config says 0, the active config 5: Rake 45", sim.marker(), "45 dmg from 1 DoT(s)")
+check("  both configs logged", ("trait config 8, 3 nodes, 4 entries (combat config, spec group 2); trait config 7"
+    in sim.log()), True)
+# That session's rank 0 was saved as sure (factor 1): sizes learned then hold the bonus, corrected by a real rank.
+sim.reset(); traits({"Rend and Tear": 5}); sim.ratSureOne(2); sim.learn(2, 14.95); sim.cast(2)
+check("  a size saved under a rank 0 read is divided by 1.15 once a real rank is read", float(round(sim.learned(2), 2)), 13.0)
+sim.cast(2)
+check("  and only once", float(round(sim.learned(2), 2)), 13.0)
 sim.reset(); traits({"Rend and Tear": 5})
 status = sim.talentStatus()
 check("  /did talents prints the source and the node", ("tree: trait config 7" in status,
-    "Rend and Tear: rank 5 (trait tree), +15%; node 1 entry 11: activeRank 5" in status), (True, True))
+    "Rend and Tear: rank 5 (trait tree), +15%; config 7 node 1 entry 11: activeRank 5" in status), (True, True))
 sim.reset(); traits({"Rend and Tear": 0}); sim.learn(2, 13); sim.cast(2)
 check("  rank 0 there: 39", sim.marker(), "39 dmg from 1 DoT(s)")
 sim.reset(); sim.playerClass("WARLOCK"); traits({"Soul Siphon": 3}); sim.learn(1, 25); sim.cast(1)
