@@ -154,10 +154,33 @@ local WRACK_SPEEDS = { ["Siphon Life"] = true, ["Corruption"] = true, ["Bane of 
 -- An amplifier on a mob with none of our DoTs that hasn't been watched this long is let go early (see housekeep).
 local AMP_UNSEEN_SECONDS = 30
 
+-- Death Mark (Forever rogue): for 6 sec it stores a share of the damage the rogue deals to the mob, then bursts for
+-- what it stored, up to a cap. Tooltip: "1 point: 12% stored, 238 damage cap ... 5 points: ...". Garrote and
+-- Rupture store double. Spell IDs and the tooltip reading come from the DeathMarkLine addon (h2q4). The burst is one
+-- more entry in the mob's breakdown (DEATH_MARK.entry), so the marker, kill icon, nameplates, focus and API all
+-- count it (it isn't sent to the party: ownDots leaves it out). Hit amounts are secret in combat, so the stored damage the addon can know is its own DoTs' ticks
+-- inside the window: the default "dots" mode counts only those (errs low, like the rest of the estimate); "cap"
+-- assumes the full cap (Advanced > Death Mark burst, `deathMark`). Everything lives in this one table: the file is
+-- close to Lua's 200 top-level locals.
+local DEATH_MARK = {
+    duration = 6,
+    ids = { [1316709] = true, [1325756] = true, [1325757] = true, [1325758] = true }, -- ranks 1-4
+    names = { ["Death Mark"] = true },
+    doubled = { ["Garrote"] = true, ["Rupture"] = true }, -- bleeds Death Mark stores at double
+    burstGrace = 0.1, -- kept this long past the burst, so the marker doesn't dip before the burst damage lands
+    modes = {
+        { id = "dots", label = "Count stored DoT damage (safe)" },
+        { id = "cap",  label = "Assume it reaches its cap" },
+        { id = "off",  label = "Off" },
+    },
+    marks = {}, -- targetKey -> { name, spellID, castAt, expiresAt, points, pct, cap, past = { [dot] = stored } }
+}
+
 -- The name-keyed tables also answer to the names of every registered language, and on ADDON_LOADED to the names
 -- this client reports for them (Locale.lua).
 local NAME_TABLES = { KNOWN_TICK_INTERVALS, TICK_SHAPES, SCHOOL_BY_NAME, IGNORED_SPELLS, PROJECTILE_DOTS, TRAP_DOTS,
-    STACKING_DOTS, BREAKABLE_ROOTS, GRASP.spells, DAMAGE_AMPLIFIERS, HEMORRHAGE_AFFECTS, WRACK, WRACK_SPEEDS }
+    STACKING_DOTS, BREAKABLE_ROOTS, GRASP.spells, DAMAGE_AMPLIFIERS, HEMORRHAGE_AFFECTS, WRACK, WRACK_SPEEDS,
+    DEATH_MARK.names, DEATH_MARK.doubled }
 ns.locale.addNames(NAME_TABLES)
 
 local SCHOOL_MASKS = {
@@ -244,6 +267,7 @@ local DEFAULTS = {
     waitFirstTick = "off",
     estimateDuringCast = true,
     countCrits = false,  -- the estimate's average with crits instead of without (see CRIT); off: no kill called early
+    deathMark = "dots",  -- Death Mark's burst (see DEATH_MARK): "dots", "cap" or "off"
     uiLanguage = "auto", -- the options window's language (Locale.lua): "auto" or a language tag
     -- Nameplates (Nameplates.lua): their own look, since enemy plates are red. Defaults read well on red.
     nameplateMode = "markerIcon",
@@ -564,6 +588,99 @@ local function isWaiting(dot)
     if dot.ticksSeen > 0 then return false end
     if dot.doubtful or db.waitFirstTick == "always" then return true end
     return db.waitFirstTick == "unsure" and dot.unsure
+end
+
+---------------------------------------------------------------------------
+-- Death Mark (see DEATH_MARK)
+---------------------------------------------------------------------------
+
+function DEATH_MARK.is(spellID, name)
+    if not isSecret(spellID) and DEATH_MARK.ids[spellID] then return true end
+    return type(name) == "string" and not isSecret(name) and DEATH_MARK.names[name] == true
+end
+
+-- The tooltip's "<points> point(s): <pct>% stored, <cap> damage cap" lines, read language-independently as five
+-- number triples (points 1-5, a percentage, a rising cap), as DeathMarkLine does. Returns caps, pcts or nil.
+function DEATH_MARK.parse(desc)
+    if type(desc) ~= "string" or isSecret(desc) then return nil end
+    local text = desc:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", " "):gsub("|n", " ")
+    text = text:gsub("\194\160", " "):gsub("\226\128\175", " ")
+    local before
+    repeat -- thousands separators: "1,234" / "1.234" / "1 234"
+        before = text
+        text = text:gsub("(%d)[,%.' ](%d%d%d)%f[%D]", "%1%2")
+    until text == before
+    local nums = {}
+    for d in text:gmatch("%d+") do nums[#nums + 1] = tonumber(d) end
+    for s = 1, #nums - 14 do
+        local ok, caps, pcts = true, {}, {}
+        for k = 1, 5 do
+            local i = s + 3 * (k - 1)
+            if nums[i] ~= k or nums[i + 1] <= 0 or nums[i + 1] > 100 or nums[i + 2] <= nums[i + 1]
+                or (k > 1 and nums[i + 2] <= caps[k - 1]) then
+                ok = false
+                break
+            end
+            pcts[k], caps[k] = nums[i + 1], nums[i + 2]
+        end
+        if ok then return caps, pcts end
+    end
+    return nil
+end
+
+-- What `dot` deals inside the Death Mark window, split into ticks already due (past) and ticks still to come
+-- (future), on the DoT's own tick schedule. Ticks already due only count once the DoT has proven itself with a
+-- tick; ticks to come only when it counts toward the marker. Doubled for the bleeds Death Mark stores twice.
+function DEATH_MARK.windowDamage(dot, mark, now)
+    if dot.channel or not dot.interval or dot.interval <= 0 then return 0, 0 end
+    local average = expectedTick(dot)
+    local past, future = 0, 0
+    local countPast, countFuture = dot.ticksSeen > 0, not isWaiting(dot)
+    local span = math.ceil(DEATH_MARK.duration / dot.interval) + 2
+    local lastTickAt = dot.expiresAt + dot.interval / 2 -- as remainingDamage rounds
+    for k = -span, span do
+        local at = dot.nextTickAt + k * dot.interval
+        if at > dot.appliedAt and at <= lastTickAt and at >= mark.castAt and at <= mark.expiresAt then
+            local amount = average * tickMultiplier(dot, tickNumberAt(dot, at), at)
+            if at <= now then
+                if countPast then past = past + amount end
+            elseif countFuture then
+                future = future + amount
+            end
+        end
+    end
+    local factor = DEATH_MARK.doubled[dot.name] and 2 or 1
+    return past * factor, future * factor
+end
+
+-- The Death Mark burst on the mob as a breakdown entry, or nil when there's none (or it's turned off).
+function DEATH_MARK.entry(key, now)
+    local mark = key and DEATH_MARK.marks[key]
+    if not mark then return nil end
+    if now > mark.expiresAt + DEATH_MARK.burstGrace then
+        DEATH_MARK.marks[key] = nil
+        return nil
+    end
+    local mode = db.deathMark
+    if mode == "off" then return nil end
+    local burst
+    if mode == "cap" then
+        burst = mark.cap
+    else
+        local future = 0
+        for _, dot in pairs(dotsByTarget[key] or {}) do
+            local p, f = DEATH_MARK.windowDamage(dot, mark, now)
+            -- Ticks already due are kept per DoT object, so they still count after the DoT expires or is recast.
+            if p > 0 or mark.past[dot] then mark.past[dot] = p end
+            future = future + f
+        end
+        local stored = future
+        for _, p in pairs(mark.past) do stored = stored + p end
+        burst = math.min(mark.cap, stored * mark.pct / 100)
+    end
+    if burst < 1 then return nil end
+    return { name = mark.name, spellID = mark.spellID, school = SCHOOL_MASKS.Physical, appliedAt = mark.castAt,
+        expiresAt = mark.expiresAt, damage = burst }
 end
 
 -- Crits. By default the estimate leaves them out (no kill called early): ticks are expected at their normal size,
@@ -912,9 +1029,9 @@ local function onCastSent(spellID, castGUID, targetName)
     if castGUID and not isSecret(castGUID) then
         sentTargets[castGUID] = { key = sentTargetKey(targetName), at = now }
     end
-    local ok, _, desc = pcall(spellNameAndDescription, spellID)
+    local ok, name, desc = pcall(spellNameAndDescription, spellID)
     if not ok or type(desc) ~= "string" or isSecret(desc) then return end
-    if not isFinisherDescription(desc) then
+    if not isFinisherDescription(desc) and not DEATH_MARK.is(spellID, name) then
         -- A builder's points before it lands, for judging an avoid right after it (resolveComboCheck).
         if desc:match("Awards (%d+) combo point") or ns.locale.comboPointsAwarded(desc) then
             builderAtSend = readComboPoints()
@@ -1426,6 +1543,37 @@ end
 
 -- Returns the target key the DoT was applied to and whether it waits for its first tick (isWaiting), or nil if the
 -- cast wasn't a tracked DoT.
+-- Death Mark landed on the mob behind `key`: its share and cap for the combo points spent, read from the tooltip now
+-- (it follows gear, attack power and talents). Unknown points take the 1-point entry (errs low).
+function DEATH_MARK.cast(key, spellID, name, desc)
+    local points, source
+    if isFinisherDescription(desc) then
+        points, source = comboPointsForCast()
+    else
+        points, source = comboAtSend, "read"
+        comboAtSend = nil
+        if not (points and points > 0) then points, source = ns.currentComboPoints() end
+    end
+    if not key then return end
+    local caps, pcts = DEATH_MARK.parse(desc)
+    if not caps then
+        trace(string.format("DEATH MARK (id %s): tooltip not read: %s", tostring(spellID), tostring(desc)))
+        return
+    end
+    local avoided = avoidJustBefore(key)
+    if avoided then
+        trace(string.format("AVOID %s right before %s; skipped", avoided.action, name))
+        return
+    end
+    local n = math.max(1, math.min(points and points > 0 and points or 1, #caps))
+    local now = GetTime()
+    DEATH_MARK.marks[key] = { name = name, spellID = spellID, castAt = now, expiresAt = now + DEATH_MARK.duration,
+        points = n, pct = pcts[n], cap = caps[n], past = {} }
+    trace(string.format("DEATH MARK %s (id %d) %d combo points (%s): %d%% stored, cap %d%s", name, spellID, n,
+        tostring(source), pcts[n], caps[n], key ~= unitKey("target") and (" on " .. tostring(key)) or ""))
+    return key, false
+end
+
 local function onPlayerCast(spellID, castGUID)
     local key = castTargetKey(castGUID)
     local ok, name, desc = pcall(spellNameAndDescription, spellID)
@@ -1440,6 +1588,7 @@ local function onPlayerCast(spellID, castGUID)
         if armedTrap and desc:find("Fire trap") then armedTrap = nil end
     end
     if GRASP.spells[name] then return GRASP.arm(spellID, name, desc) end
+    if DEATH_MARK.is(spellID, name) then return DEATH_MARK.cast(key, spellID, name, desc) end
     if IGNORED_SPELLS[name] then return end
     local ampSpec = DAMAGE_AMPLIFIERS[name]
     if ampSpec and ampSpec.class and select(2, UnitClass("player")) ~= ampSpec.class then ampSpec = nil end
@@ -2292,6 +2441,9 @@ local function housekeep(now)
         end
         if next(amps) == nil then ampsByTarget[key] = nil end
     end
+    for key, mark in pairs(DEATH_MARK.marks) do
+        if now > mark.expiresAt + DEATH_MARK.burstGrace then DEATH_MARK.marks[key] = nil end
+    end
     if castInProgress then
         if castInProgress.stoppedAt and now - castInProgress.stoppedAt > CAST_STOP_GRACE then
             dropCastInProgress("stopped without succeeding")
@@ -2349,6 +2501,9 @@ local function dotBreakdown(key)
             school = preview.school, appliedAt = preview.appliedAt, expiresAt = preview.expiresAt,
             damage = remainingDamage(preview), provisional = true })
     end
+    -- Death Mark's burst (see DEATH_MARK.entry).
+    local burst = DEATH_MARK.entry(key, GetTime())
+    if burst then table.insert(list, burst) end
     -- Party members' DoTs on the same mob (Party.lua), when shared: entries with remote = true.
     if ns.party then ns.party.addRemote(key, list) end
     table.sort(list, function(a, b) return a.appliedAt < b.appliedAt end)
@@ -2381,7 +2536,7 @@ end
 
 -- ns.db is set on ADDON_LOADED.
 ns.DEFAULTS = DEFAULTS
-ns.lists = { waitModes = WAIT_MODES } -- Display.lua and Nameplates.lua add the look lists
+ns.lists = { waitModes = WAIT_MODES, deathMarkModes = DEATH_MARK.modes } -- Display.lua and Nameplates.lua add the look lists
 
 -- For the displays' "did any look setting change?" check, run on every refresh: nil when db's `keys` (and `extra`)
 -- still hold the values in `applied` (what the last call returned), else a new table of the current ones, to keep
@@ -2598,6 +2753,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
     elseif event == "PLAYER_TARGET_CHANGED" then
         dotsByTarget.target = nil -- only used when the target's GUID is secret
         ampsByTarget.target = nil
+        DEATH_MARK.marks.target = nil
         resetComboCount() -- combo points belong to the target they were built on
         dropCastInProgress("target changed")
         ns.display.forgetTracedDamage()
@@ -2646,6 +2802,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
         if type(token) == "string" and not isSecret(token) then
             local plateKey = "plate:" .. token
             ampsByTarget[plateKey] = nil
+            DEATH_MARK.marks[plateKey] = nil
             if dotsByTarget[plateKey] then
                 dotsByTarget[plateKey] = nil
                 trace("PLATE " .. token .. (event == "NAME_PLATE_UNIT_REMOVED" and " removed" or " reused")
@@ -2722,6 +2879,9 @@ function idle.somethingToShow(now)
         for _, amp in pairs(amps) do
             if amp.expiresAt > now then return "a damage bonus" end
         end
+    end
+    for _, mark in pairs(DEATH_MARK.marks) do
+        if mark.expiresAt > now then return "Death Mark" end
     end
     -- Party DoTs still running: a sender's table stays (maybe empty) after their mobs are dropped, and expired
     -- mobs are only dropped when a display looks at them, so check the times themselves.

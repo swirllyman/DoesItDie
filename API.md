@@ -34,6 +34,10 @@ The player's DoTs on that mob (and party members', see below), sorted by `applie
 DoTs waiting for their first tick (when DoesItDie isn't sure they landed) aren't listed. With the "Share DoTs with
 party" option on, party members' DoTs are included here and in `GetRemainingDamage` (open world only).
 
+A rogue's Death Mark shows up as one more entry while it's on the mob (named as the spell, Physical, `appliedAt` its
+cast, `expiresAt` its burst 6 seconds later): its `damage` is the estimated burst, not damage over time. It's counted
+in `GetRemainingDamage` too, unless the "Death Mark burst" option is off.
+
 ### `DoesItDie.RegisterCallback(owner, func)` / `DoesItDie.UnregisterCallback(owner)`
 
 `func(event, unit)` runs when the remaining damage on `target`, `focus` or a `nameplateN` changes, or that unit now

@@ -227,6 +227,20 @@ Consequences for the design:
    makes `meterSkipReason` skip). Only mobs without our DoTs are checked, at most once a second each (`isObservable`
    walks the nameplates; issue #78 is about idle CPU). Not caught: a mob that evades while still in sight; mouseover
    and soft-target aren't in `isObservable` (such a mob with plates off is let go 30 s after its DoTs end, errs low).
+   **Death Mark** (Forever rogue, `DEATH_MARK`): for 6 s it stores a share of the rogue's damage on the mob, then
+   bursts for it, up to a cap; Garrote and Rupture store double. The cast (by Death Mark's rank IDs or name) reads the
+   share and cap for the combo points spent from the tooltip's five "points, %, cap" triples (`DEATH_MARK.parse`,
+   language-independent, as the DeathMarkLine addon reads it; combo points read at send as for finishers, unknown =
+   1 point) and keeps a mark per mob (`DEATH_MARK.marks`, dropped like the mob's DoTs on target and plate changes).
+   While it's up, `dotBreakdown` adds the burst as one more entry, so the marker, kill icon, nameplates, focus and
+   API count it (not sent to the party). Hit amounts are secret in combat, so the default (`deathMark` = "dots",
+   Advanced > Death Mark burst) counts only the player's DoT ticks inside the window on their own schedule
+   (`DEATH_MARK.windowDamage`: ticks already due once the DoT has ticked, kept per DoT object after it expires or is
+   recast; ticks to come while it counts toward the marker), times the share, capped: it errs low, since melee
+   damage is stored too. "cap" counts the full cap (can call a kill early), "off" leaves it out. Kept 0.1 s past the
+   burst so the marker doesn't dip before the burst lands. Verified in-game (2026-12-07, rogue, English client): the
+   cast reads its share and cap, and the burst shows on the marker and kill icon. Unverified: that Forever stores
+   Rupture double (player report), crits, and what happens when Death Mark is dodged after the cast.
    **Crits** are left out of the estimate by default (no kill called early): readable crit ticks never feed sizes,
    and `learnFromMeter` takes the combat's crit ticks out of the meter total (each counts as its multiplier's worth
    of normal ticks: spells 1.5x, Physical 2x, unverified for DoT ticks on Forever; ticks whose flag was unreadable
@@ -316,7 +330,7 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
     whose tooltip (or upfront hit) reads 1000+ (`forgetPreFixLearning`, `db.overThousandChecked`). Not a
     `DB_VERSION` bump: which spells crossed 999 depends on gear (Forever's tooltips include spell power), and the rest
     were read right.
-  - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 169 and
+  - Lua allows 200 locals per function scope, including a file's top level. `DoesItDie.lua` uses 170 (2026-12-07, after `DEATH_MARK`) and
     `Display.lua` 117 (2026-12-02; measure by appending `local` lines until `loadstring` in Lua 5.1 fails); features with many top-level locals still belong in a new file (added to the .toc) sharing
     `ns`, and setup-only locals go in `do ... end` blocks (as in `Display.lua`). `test_load.py` runs Lua 5.1
     (`lupa.lua51`), so going over fails it.
@@ -325,7 +339,8 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
 
 Verified in-game: Hunter (Serpent Sting, early version), low-level Warlock (Immolate, Corruption), Druid
 (Rip with counted combo points, Moonfire, misses, Entangling Roots clearing after the root breaks, 2026-11-29),
-Warlock 43 (Curse of the Elements widening Corruption and Bane of Agony, Curse of Weakness ending it, 2026-12-02).
+Warlock 43 (Curse of the Elements widening Corruption and Bane of Agony, Curse of Weakness ending it, 2026-12-02),
+Rogue (Death Mark's burst on the marker and kill icon, 2026-12-07).
 Every Forever damage tooltip for all classes goes through
 `test_spellbook.py`: 27 are tracked as DoTs (Drain Soul, Mind Flay and Arcane Missiles among them, as channels; Drain
 Life too, though its "Transfers ... health" tooltip isn't in that list), plus Immolation Trap (unverified in-game: tick
