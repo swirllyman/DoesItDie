@@ -242,15 +242,18 @@ Consequences for the design:
      a stun-immune mob that reports no IMMUNE keeps it, errs high). No amplifier at rank 0.
    Ranks: Forever's talents are traits (its talent window, `Blizzard_PlayerSpells/Camelot`, reads `C_Traits` through
    the spec group's combat config), so `TALENT.readTraits` walks that config's nodes
-   (`C_SpecializationInfo.GetCombatConfigIDForSpecGroup(GetActiveSpecGroup())`, else `C_ClassTalents.
-   GetActiveConfigID`): each entry's definition by spell ID or name, the rank from the node's active entry, or for a
-   one-entry node the highest of `activeRank`, `currentRank` and `ranksPurchased` (which one Forever fills is
-   unverified). A tree that says 0 for a talent whose spell `IsPlayerSpell` knows counts rank 1 (2026-12-07 evening,
+   (`C_SpecializationInfo.GetCombatConfigIDForSpecGroup(GetActiveSpecGroup())`) and `C_ClassTalents.
+   GetActiveConfigID`'s, the highest rank of each talent winning (in game, 2026-12-08, druid: one session read config
+   10494469 with Rend and Tear at 0, the next after a `/reload` config 759569 at 5; the log line now names which
+   config is which): each entry's definition by spell ID or name, the rank from the node's active entry, or for a
+   one-entry node the highest of `activeRank`, `currentRank` and `ranksPurchased` (Forever fills all three, 5/5/5). A tree that says 0 for a talent whose spell `IsPlayerSpell` knows counts rank 1 (2026-12-07 evening,
    druid: Rend and Tear read as 0 with the talent taken; that build used `C_ClassTalents` first and `activeRank` only).
    `/did talents` rereads and prints (and logs) the source, each rank and the node's fields. The old talent API (`GetTalentInfo`, else
    `C_SpecializationInfo.GetTalentInfo`) is the fallback: in game (2026-12-07, druid) it read nothing and Rend and Tear
    fell back to `IsPlayerSpell` = rank 1. `TALENT tree: ...` in the log says which source read it. A size or Bite ratio
-   divided by that guess is corrected by guess / real once the rank is read (`TALENT.migrateRAT`). Reread every 5 s,
+   divided by that guess is corrected by guess / real once the rank is read (`TALENT.migrateRAT`); a rank 0 read
+   counts as a guess too, so sizes learned under a wrong 0 are divided once a real rank is read (a druid who really
+   had none and takes the talent later gets sizes 3% per rank low, errs low). Reread every 5 s,
    `TALENT` in the log; by English name (or the client's name for a `spellID`), so other languages count most as 0.
    Execute hits (`ns.tracking.hitFactor`) also take our amplifiers that name them (not Curse of the Elements: Shadowburn
    stays low on purpose). Each cast's expected hit includes the factor at send, so learned ratios stay unbuffed.
@@ -382,7 +385,8 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
 Verified in-game: Hunter (Serpent Sting, early version), low-level Warlock (Immolate, Corruption), Druid
 (Rip with counted combo points, Moonfire, misses, Entangling Roots clearing after the root breaks, 2026-11-29),
 Warlock 43 (Curse of the Elements widening Corruption and Bane of Agony, Curse of Weakness ending it, 2026-12-02),
-Rogue (Death Mark's burst on the marker and kill icon, 2026-12-07).
+Rogue (Death Mark's burst on the marker and kill icon, 2026-12-07), Druid (Rend and Tear read as rank 5 from the
+trait tree, 2026-12-08).
 Every Forever damage tooltip for all classes goes through
 `test_spellbook.py`: 27 are tracked as DoTs (Drain Soul, Mind Flay and Arcane Missiles among them, as channels; Drain
 Life too, though its "Transfers ... health" tooltip isn't in that list), plus Immolation Trap (unverified in-game: tick

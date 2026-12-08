@@ -704,72 +704,89 @@ end
 
 -- The trait tree of the active spec group: every node's entries, by the definition's spell (ID or name). A node's
 -- rank goes to its active entry, or to its only entry. Returns how it was read (for the log), or nil.
+-- Both configs are walked, the spec group's combat config (as Forever's talent window reads it) and C_ClassTalents'
+-- active config (retail's way), and the highest rank of each talent wins: in game (2026-12-08, druid) one session
+-- read config 10494469 with Rend and Tear at 0 and the next, after a /reload, config 759569 with it at 5.
 function TALENT.readTraits(wanted, wantedByID, found, how)
     if not (C_Traits and C_Traits.GetConfigInfo) then return nil end
-    local ok, result = pcall(function()
-        -- As Forever's talent window does: the active spec group's combat config; C_ClassTalents' active config
-        -- (retail's way) only when that gives none.
-        local configID
-        if C_SpecializationInfo and C_SpecializationInfo.GetCombatConfigIDForSpecGroup then
-            local group = TALENT.call(C_SpecializationInfo.GetActiveSpecGroup)
-            configID = TALENT.call(C_SpecializationInfo.GetCombatConfigIDForSpecGroup,
-                (type(group) == "number" and not isSecret(group)) and group or 1)
+    local configs, seen = {}, {}
+    local function add(configID, label)
+        if type(configID) == "number" and not isSecret(configID) and not seen[configID] then
+            seen[configID] = true
+            configs[#configs + 1] = { id = configID, label = label }
         end
-        if type(configID) ~= "number" and C_ClassTalents then
-            configID = TALENT.call(C_ClassTalents.GetActiveConfigID)
-        end
-        if type(configID) ~= "number" or isSecret(configID) then return nil end
-        local config = TALENT.call(C_Traits.GetConfigInfo, configID)
-        if type(config) ~= "table" or type(config.treeIDs) ~= "table" then return nil end
-        local nodes, entries = 0, 0
-        for _, treeID in ipairs(config.treeIDs) do
-            for _, nodeID in ipairs(TALENT.call(C_Traits.GetTreeNodes, treeID) or {}) do
-                local node = TALENT.call(C_Traits.GetNodeInfo, configID, nodeID)
-                if type(node) == "table" and type(node.entryIDs) == "table" then
-                    nodes = nodes + 1
-                    for _, entryID in ipairs(node.entryIDs) do
-                        local entry = TALENT.call(C_Traits.GetEntryInfo, configID, entryID)
-                        local definition = type(entry) == "table" and entry.definitionID
-                            and TALENT.call(C_Traits.GetDefinitionInfo, entry.definitionID)
-                        if type(definition) == "table" then
-                            entries = entries + 1
-                            local spellID = definition.spellID
-                            local name = definition.overrideName
-                            if (type(name) ~= "string" or name == "") and spellID and C_Spell then
-                                name = TALENT.call(C_Spell.GetSpellName, spellID)
+    end
+    if C_SpecializationInfo and C_SpecializationInfo.GetCombatConfigIDForSpecGroup then
+        local group = TALENT.call(C_SpecializationInfo.GetActiveSpecGroup)
+        group = (type(group) == "number" and not isSecret(group)) and group or nil
+        add(TALENT.call(C_SpecializationInfo.GetCombatConfigIDForSpecGroup, group or 1),
+            "combat config, spec group " .. tostring(group or "1 (unread)"))
+    end
+    if C_ClassTalents and C_ClassTalents.GetActiveConfigID then
+        add(TALENT.call(C_ClassTalents.GetActiveConfigID), "active config")
+    end
+    local sources = {}
+    for _, config in ipairs(configs) do
+        local ok, result = pcall(TALENT.readConfig, config.id, wanted, wantedByID, found, how)
+        if ok and result then sources[#sources + 1] = result .. " (" .. config.label .. ")" end
+    end
+    if #sources == 0 then return nil end
+    return table.concat(sources, "; ")
+end
+
+-- One trait config's nodes (see readTraits). Returns how it was read, or nil.
+function TALENT.readConfig(configID, wanted, wantedByID, found, how)
+    local config = TALENT.call(C_Traits.GetConfigInfo, configID)
+    if type(config) ~= "table" or type(config.treeIDs) ~= "table" then return nil end
+    local nodes, entries = 0, 0
+    for _, treeID in ipairs(config.treeIDs) do
+        for _, nodeID in ipairs(TALENT.call(C_Traits.GetTreeNodes, treeID) or {}) do
+            local node = TALENT.call(C_Traits.GetNodeInfo, configID, nodeID)
+            if type(node) == "table" and type(node.entryIDs) == "table" then
+                nodes = nodes + 1
+                for _, entryID in ipairs(node.entryIDs) do
+                    local entry = TALENT.call(C_Traits.GetEntryInfo, configID, entryID)
+                    local definition = type(entry) == "table" and entry.definitionID
+                        and TALENT.call(C_Traits.GetDefinitionInfo, entry.definitionID)
+                    if type(definition) == "table" then
+                        entries = entries + 1
+                        local spellID = definition.spellID
+                        local name = definition.overrideName
+                        if (type(name) ~= "string" or name == "") and spellID and C_Spell then
+                            name = TALENT.call(C_Spell.GetSpellName, spellID)
+                        end
+                        local def = (spellID and wantedByID[spellID]) or (type(name) == "string" and wanted[name])
+                        if def then
+                            -- The node's rank: its active entry's, else (one entry only) the highest of the
+                            -- node's rank fields (Forever fills all three: activeRank, currentRank, ranksPurchased).
+                            local rank = 0
+                            local active = node.activeEntry
+                            if type(active) == "table" and active.entryID == entryID then
+                                rank = active.rank or 0
                             end
-                            local def = (spellID and wantedByID[spellID]) or (type(name) == "string" and wanted[name])
-                            if def then
-                                -- The node's rank: its active entry's, else (one entry only) the highest of the
-                                -- node's rank fields (which one Forever fills is unverified; /did talents shows them).
-                                local rank = 0
-                                local active = node.activeEntry
-                                if type(active) == "table" and active.entryID == entryID then
-                                    rank = active.rank or 0
+                            if #node.entryIDs == 1 then
+                                for _, field in ipairs({ "activeRank", "currentRank", "ranksPurchased" }) do
+                                    local v = node[field]
+                                    if type(v) == "number" and v > rank then rank = v end
                                 end
-                                if #node.entryIDs == 1 then
-                                    for _, field in ipairs({ "activeRank", "currentRank", "ranksPurchased" }) do
-                                        local v = node[field]
-                                        if type(v) == "number" and v > rank then rank = v end
-                                    end
-                                end
-                                TALENT.details[def.name] = string.format("node %s entry %s: activeRank %s, "
-                                    .. "currentRank %s, ranksPurchased %s, activeEntry %s, %d entries",
+                            end
+                            if rank >= (found[def.name] or 0) then
+                                TALENT.details[def.name] = string.format("config %d node %s entry %s: activeRank "
+                                    .. "%s, currentRank %s, ranksPurchased %s, activeEntry %s, %d entries", configID,
                                     tostring(nodeID), tostring(entryID), tostring(node.activeRank),
                                     tostring(node.currentRank), tostring(node.ranksPurchased),
                                     type(active) == "table" and (tostring(active.entryID) .. " rank "
                                         .. tostring(active.rank)) or "none", #node.entryIDs)
-                                TALENT.found(def, rank, "trait tree", found, how)
                             end
+                            TALENT.found(def, rank, "trait tree", found, how)
                         end
                     end
                 end
             end
         end
-        if nodes == 0 then return nil end
-        return string.format("trait config %d, %d nodes, %d entries", configID, nodes, entries)
-    end)
-    return ok and result or nil
+    end
+    if nodes == 0 then return nil end
+    return string.format("trait config %d, %d nodes, %d entries", configID, nodes, entries)
 end
 
 -- The old talent API: GetTalentInfo(tab, index) (Classic's; name and rank first and fifth), else
@@ -1063,7 +1080,10 @@ end
 -- API never read Forever's traits, log 2026-12-07).
 function TALENT.migrateRAT(entry, factor)
     local how = TALENT.how["Rend and Tear"]
-    local sure = not (how and how:find("rank unread"))
+    -- A rank 0 read isn't sure either: in game (2026-12-08) one session read 0 from the wrong config with the talent
+    -- taken, and sizes learned then still hold the bonus. A sure read of a real rank corrects them later.
+    local sure = not (how and how:find("rank unread")) and factor > 1
+    if type(entry) == "table" and entry.factor == 1 then entry = { factor = 1, sure = false } end
     if entry == true then entry = { factor = 1 + TALENT.def("Rend and Tear").perRank, sure = false } end
     if entry == nil then return 1 / factor, { factor = factor, sure = sure } end
     if not entry.sure and sure and entry.factor ~= factor then
