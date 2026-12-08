@@ -786,6 +786,45 @@ check("  log says why", any("combo points weren't readable" in l for l in exec_l
 # 5 points read, 40 extra energy: 510 + 80 = 590 expected; 700 with 20% crits at 2x is 583.3 a hit.
 check("Bite with readable points learns", bite_fight(True), 1)
 check("  ratio", G.DoesItDieDB.execRatios[22828].ratio, round(700 / 1.2 / 590, 3))
+# Rend and Tear (druid talent): Bite on a mob with one of our bleeds hits 15% harder at 5/5. The estimate adds it, and
+# a Bite cast with it learns the ratio without it.
+G.DoesItDieTestNS = ns
+lua.execute("""
+    local tracking = DoesItDieTestNS.tracking
+    realHitFactor, realRatRank = tracking.hitFactor, tracking.rendAndTearRank
+    ratBleeding = true
+    tracking.hitFactor = function(unit, name, school)
+        if ratBleeding and name == "Ferocious Bite" and school == 1 then return 1.15, "Rend and Tear" end
+        return 1, ""
+    end
+""")
+ratio = G.DoesItDieDB.execRatios[22828].ratio
+check("Rend and Tear: Bite on a bleeding mob x1.15", round(estimate(), 2), round((490 + 80) * ratio * 1.15, 2))
+check("  logged in the estimate", "x 1.15 Rend and Tear" in str(ns.execute.estimate()[1]), True)
+G.ratBleeding = False
+check("  not bleeding: without it", round(estimate(), 2), round((490 + 80) * ratio, 2))
+G.ratBleeding = True
+G.DoesItDieDB.execRatios[22828] = None
+check("  a Bite with the bonus learns", bite_fight(True), 1)
+check("  the ratio without it", G.DoesItDieDB.execRatios[22828].ratio, round(700 / 1.2 / (590 * 1.15), 3))
+# Ratios learned before held the bonus on average: divided by the whole bonus once, when the rank is known.
+lua.execute("""
+    DoesItDieTestNS.tracking.rendAndTearRank = function() return ratRank, 1 + (ratRank or 0) * 0.03 end
+    DoesItDieDB.rendAndTearScaled = nil
+    DoesItDieDB.execRatios[22828] = { ratio = 1.15, weight = 4 }
+""")
+G.ratRank = None
+estimate()
+check("  old ratio kept while the rank is unread", G.DoesItDieDB.execRatios[22828].ratio, 1.15)
+G.ratRank = 5
+estimate()
+check("  old ratio divided once the rank is known", G.DoesItDieDB.execRatios[22828].ratio, 1.0)
+estimate()
+check("  only once", G.DoesItDieDB.execRatios[22828].ratio, 1.0)
+lua.execute("""
+    DoesItDieTestNS.tracking.hitFactor = realHitFactor
+    DoesItDieTestNS.tracking.rendAndTearRank = realRatRank
+""")
 # Options' "Reset learned tick sizes" (ns.resetLearnedTicks) clears execute ratios and active DoT snapshots too.
 lua.execute("DoesItDieDB.ticks[172] = 25")
 G.targetGuid = "Creature-0-1-2-3-3099-000099"

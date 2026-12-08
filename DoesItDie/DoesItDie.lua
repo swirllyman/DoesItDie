@@ -142,6 +142,66 @@ local DAMAGE_AMPLIFIERS = {
     ["Curse of Recklessness"] = { bonus = 0, duration = 120, slot = "Curse", class = "WARLOCK", school = 32 },
     ["Curse of Tongues"] = { bonus = 0, duration = 30, slot = "Curse", class = "WARLOCK", school = 32 },
     ["Curse of Exhaustion"] = { bonus = 0, duration = 12, slot = "Curse", class = "WARLOCK", school = 32 },
+    -- Improved Kidney Shot (Forever rogue talent, Assassination, 2 ranks): "Enemies Stunned by your Kidney Shot ability
+    -- take 5% (10%) increased damage from your poisons and attacks" (wowforevertalents.com, 2026-12-06). The bonus is
+    -- the talent's (`talent`, TALENT.bonusOf; no amplifier at rank 0), the duration the stun's for the points spent
+    -- ("1 point : 2 seconds ... 5 points: 6 seconds", `perPoint`). Eviscerate is listed for the execute icon
+    -- (ns.tracking.hitFactor). A stun-immune mob that doesn't report IMMUNE keeps it for those seconds (errs high).
+    ["Kidney Shot"] = { bonus = 0, duration = 2, affects = { ["Garrote"] = true, ["Rupture"] = true,
+        ["Eviscerate"] = true }, class = "ROGUE", talent = "Improved Kidney Shot", perPoint = true },
+}
+
+-- Talents that change how hard our DoTs tick (and execute hits land), beyond what learned sizes already hold. A
+-- talent that adds the same bonus to every tick (Improved Corruption, Shadow Mastery, Serrated Blades...) needs
+-- nothing: the sizes learned from ticks and the damage meter include it. These are the ones that come and go during
+-- a fight, so learned sizes would average them and the estimate would be off whenever they're up or down. Each
+-- bonus goes through tickMultiplier like an amplifier, so learned sizes stay the unbuffed tick. Texts from
+-- wowforevertalents.com (2026-12-06). Ranks are read from the talent tree by English name (TALENT.rank); other
+-- languages only find a talent with a `spellID` (its client name), so elsewhere they count as rank 0 (errs low).
+-- Kinds:
+--  * bleeding: Rend and Tear, "Increases damage done by your melee abilities on Bleeding targets by 3%" per rank
+--    (it was 2% at launch). The Nov 11, 2026 hotfix made it "work on Pounce Bleed", so bleed ticks get it too. A
+--    druid's Physical DoTs are all bleeds, ticking on a mob that bleeds from them, so each keeps its cast's factor
+--    (dot.talentFactor). Ferocious Bite gets it while one of our bleeds runs on the target (TALENT.bleedingFactor).
+--  * count: per effect of ours on the mob when the tick lands, up to `cap` effects. Soul Siphon: "Increases the
+--    damage done or health drained by your Drain Life, Drain Soul, and Wrack spells by 4% per your Corruption,
+--    Siphon Life, or Bane of Agony effect on the target, up to 12%" (8%/24%, 12%/36%). Fire Power: "Increases the
+--    damage done by your Fire spells by 1% per your Fire effects on the target, up to a maximum increase of 4%.
+--    Effects which mix multiple schools of magic do not qualify" (2%/8%, 3%/12%); our own Fire DoTs are counted
+--    (the DoT itself too), Ignite and Living Bomb aren't seen (errs low).
+--  * buff: a buff on the player for `duration` seconds after hitting with a trigger. Shadow and Flame: "Hitting an
+--    enemy with Conflagrate increases all Shadow damage you deal by 4% for 20 sec, and hitting an enemy with
+--    Shadowburn increases all Fire damage you deal by 4% for 20 sec" (4% per rank, 20% at 5/5).
+-- Talent abilities (TALENT.casts), from their own tooltips: Arcane Power ("For the next 15 sec, your spells deal 30%
+-- more damage"), Death Wish ("increases your Physical damage done by 20% ... Lasts 30 sec"), Amplify Curse
+-- ("Increases the effect of your next Curse of Weakness or Bane of Agony by 50% ... Lasts 30 sec": `nextCast`, its
+-- factor kept by the next Bane of Agony). Improved Kidney Shot is an amplifier (DAMAGE_AMPLIFIERS' Kidney Shot).
+-- Unverified in-game: the talent lookups, and that these bonuses apply when a tick lands (as Forever's modern client
+-- does for damage-done modifiers), not when the DoT was cast. A trigger or ability that misses still starts its buff.
+local TALENT = {
+    list = {
+        { name = "Rend and Tear", class = "DRUID", spellID = 1223246, perRank = 0.03, ranks = 5, kind = "bleeding" },
+        { name = "Soul Siphon", class = "WARLOCK", perRank = 0.04, ranks = 3, kind = "count", cap = 3,
+            counts = { ["Corruption"] = true, ["Siphon Life"] = true, ["Bane of Agony"] = true },
+            affects = { ["Drain Life"] = true, ["Drain Soul"] = true, ["Wrack"] = true } },
+        { name = "Fire Power", class = "MAGE", perRank = 0.01, ranks = 3, kind = "count", cap = 4, school = 4 },
+        { name = "Shadow and Flame", class = "WARLOCK", perRank = 0.04, ranks = 5, kind = "buff", duration = 20,
+            triggers = { ["Conflagrate"] = 32, ["Shadowburn"] = 4 } },
+        { name = "Improved Kidney Shot", class = "ROGUE", perRank = 0.05, ranks = 2, kind = "amplifier" },
+    },
+    -- `school`: the buff raises that school's damage (exact mask); `spells`: every school but Physical.
+    casts = {
+        ["Arcane Power"] = { class = "MAGE", bonus = 0.30, duration = 15, spells = true },
+        ["Death Wish"] = { class = "WARRIOR", bonus = 0.20, duration = 30, school = 1 },
+        ["Amplify Curse"] = { class = "WARLOCK", bonus = 0.50, duration = 30, nextCast = {
+            ["Bane of Agony"] = true, ["Curse of Weakness"] = true, ["Curse of Exhaustion"] = true },
+            boosts = { ["Bane of Agony"] = true } },
+    },
+    buffs = {},     -- source name -> { name, factor, school, spells, startAt, expiresAt }: buffs running now
+    known = {},     -- talent name -> rank last read
+    how = {},       -- talent name -> how that rank was found
+    details = {},   -- talent name -> the trait node it was read from (for /did talents)
+    readAt = -math.huge,
 }
 -- Wrack (Forever warlock talent, a channel; issue #80): "While channeling, your Siphon Life, Corruption, and Bane of
 -- Agony effects on the target deal their periodic damage 100% faster". Seen in-game (zDju): each of their ticks
@@ -180,7 +240,9 @@ local DEATH_MARK = {
 -- this client reports for them (Locale.lua).
 local NAME_TABLES = { KNOWN_TICK_INTERVALS, TICK_SHAPES, SCHOOL_BY_NAME, IGNORED_SPELLS, PROJECTILE_DOTS, TRAP_DOTS,
     STACKING_DOTS, BREAKABLE_ROOTS, GRASP.spells, DAMAGE_AMPLIFIERS, HEMORRHAGE_AFFECTS, WRACK, WRACK_SPEEDS,
-    DEATH_MARK.names, DEATH_MARK.doubled }
+    DEATH_MARK.names, DEATH_MARK.doubled,
+    DAMAGE_AMPLIFIERS["Kidney Shot"].affects, TALENT.list[2].counts, TALENT.list[2].affects, TALENT.list[4].triggers,
+    TALENT.casts, TALENT.casts["Amplify Curse"].nextCast, TALENT.casts["Amplify Curse"].boosts }
 ns.locale.addNames(NAME_TABLES)
 
 local SCHOOL_MASKS = {
@@ -578,8 +640,483 @@ local function ampDoubtful(dot)
     return false
 end
 
+-- The talents in TALENT.list (see there): ranks, and the bonuses they give.
+function TALENT.call(fn, ...)
+    if type(fn) ~= "function" then return nil end
+    local ok, a, b, c, d, e = pcall(fn, ...)
+    if not ok then return nil end
+    return a, b, c, d, e
+end
+
+function TALENT.def(name)
+    for _, def in ipairs(TALENT.list) do
+        if def.name == name then return def end
+    end
+end
+
+-- The ranks of the player's class's talents in TALENT.list: talent -> rank, how it was found. One walk of the talent
+-- tree by name (English, or the client's name for a talent with a `spellID`). Not found in a readable tree: 0. With
+-- no readable tree, a `spellID` known to IsPlayerSpell counts as rank 1 (errs low); otherwise unknown (absent).
+function TALENT.readRanks(class)
+    local wanted, wantedByID, found, how = {}, {}, {}, {}
+    for _, def in ipairs(TALENT.list) do
+        if def.class == class then
+            wanted[def.name] = def
+            if def.spellID then wantedByID[def.spellID] = def end
+            local localName = def.spellID and C_Spell and TALENT.call(C_Spell.GetSpellName, def.spellID)
+            if type(localName) == "string" and not isSecret(localName) then wanted[localName] = def end
+        end
+    end
+    -- Forever's talent window is the trait system (Blizzard_PlayerSpells/Camelot reads C_Traits through the spec
+    -- group's combat config); the old talent API is the fallback. In game (2026-12-07, druid) the old one read
+    -- nothing, so Rend and Tear fell back to IsPlayerSpell's rank 1.
+    local source = TALENT.readTraits(wanted, wantedByID, found, how)
+        or TALENT.readTalentAPI(wanted, wantedByID, found, how)
+    source = source or "unreadable (no trait config, no talent API)"
+    if source ~= TALENT.source then
+        TALENT.source = source
+        trace("TALENT tree: " .. source)
+    end
+    for _, def in pairs(wanted) do
+        local known = def.spellID and TALENT.call(IsPlayerSpell, def.spellID)
+        if found[def.name] == 0 and known == true then
+            -- The tree says 0 but the talent's spell is known: a rank field we don't read; rank 1 at least.
+            found[def.name], how[def.name] = 1, "tree says 0 but the spell is known, rank unread"
+        elseif found[def.name] == nil then
+            if known == true then
+                found[def.name], how[def.name] = 1, "spell known, rank unread"
+            elseif known == false then
+                found[def.name], how[def.name] = 0, "spell not known"
+            elseif not source:find("^unreadable") then
+                found[def.name], how[def.name] = 0, "not in the talent tree"
+            end
+        end
+    end
+    return found, how
+end
+
+-- One talent found in a tree: the highest rank seen for it wins (a talent can sit in more than one node).
+function TALENT.found(def, rank, source, found, how)
+    if def and type(rank) == "number" and not isSecret(rank) and rank >= (found[def.name] or 0) then
+        found[def.name], how[def.name] = rank, source
+    end
+end
+
+-- The trait tree of the active spec group: every node's entries, by the definition's spell (ID or name). A node's
+-- rank goes to its active entry, or to its only entry. Returns how it was read (for the log), or nil.
+function TALENT.readTraits(wanted, wantedByID, found, how)
+    if not (C_Traits and C_Traits.GetConfigInfo) then return nil end
+    local ok, result = pcall(function()
+        -- As Forever's talent window does: the active spec group's combat config; C_ClassTalents' active config
+        -- (retail's way) only when that gives none.
+        local configID
+        if C_SpecializationInfo and C_SpecializationInfo.GetCombatConfigIDForSpecGroup then
+            local group = TALENT.call(C_SpecializationInfo.GetActiveSpecGroup)
+            configID = TALENT.call(C_SpecializationInfo.GetCombatConfigIDForSpecGroup,
+                (type(group) == "number" and not isSecret(group)) and group or 1)
+        end
+        if type(configID) ~= "number" and C_ClassTalents then
+            configID = TALENT.call(C_ClassTalents.GetActiveConfigID)
+        end
+        if type(configID) ~= "number" or isSecret(configID) then return nil end
+        local config = TALENT.call(C_Traits.GetConfigInfo, configID)
+        if type(config) ~= "table" or type(config.treeIDs) ~= "table" then return nil end
+        local nodes, entries = 0, 0
+        for _, treeID in ipairs(config.treeIDs) do
+            for _, nodeID in ipairs(TALENT.call(C_Traits.GetTreeNodes, treeID) or {}) do
+                local node = TALENT.call(C_Traits.GetNodeInfo, configID, nodeID)
+                if type(node) == "table" and type(node.entryIDs) == "table" then
+                    nodes = nodes + 1
+                    for _, entryID in ipairs(node.entryIDs) do
+                        local entry = TALENT.call(C_Traits.GetEntryInfo, configID, entryID)
+                        local definition = type(entry) == "table" and entry.definitionID
+                            and TALENT.call(C_Traits.GetDefinitionInfo, entry.definitionID)
+                        if type(definition) == "table" then
+                            entries = entries + 1
+                            local spellID = definition.spellID
+                            local name = definition.overrideName
+                            if (type(name) ~= "string" or name == "") and spellID and C_Spell then
+                                name = TALENT.call(C_Spell.GetSpellName, spellID)
+                            end
+                            local def = (spellID and wantedByID[spellID]) or (type(name) == "string" and wanted[name])
+                            if def then
+                                -- The node's rank: its active entry's, else (one entry only) the highest of the
+                                -- node's rank fields (which one Forever fills is unverified; /did talents shows them).
+                                local rank = 0
+                                local active = node.activeEntry
+                                if type(active) == "table" and active.entryID == entryID then
+                                    rank = active.rank or 0
+                                end
+                                if #node.entryIDs == 1 then
+                                    for _, field in ipairs({ "activeRank", "currentRank", "ranksPurchased" }) do
+                                        local v = node[field]
+                                        if type(v) == "number" and v > rank then rank = v end
+                                    end
+                                end
+                                TALENT.details[def.name] = string.format("node %s entry %s: activeRank %s, "
+                                    .. "currentRank %s, ranksPurchased %s, activeEntry %s, %d entries",
+                                    tostring(nodeID), tostring(entryID), tostring(node.activeRank),
+                                    tostring(node.currentRank), tostring(node.ranksPurchased),
+                                    type(active) == "table" and (tostring(active.entryID) .. " rank "
+                                        .. tostring(active.rank)) or "none", #node.entryIDs)
+                                TALENT.found(def, rank, "trait tree", found, how)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if nodes == 0 then return nil end
+        return string.format("trait config %d, %d nodes, %d entries", configID, nodes, entries)
+    end)
+    return ok and result or nil
+end
+
+-- The old talent API: GetTalentInfo(tab, index) (Classic's; name and rank first and fifth), else
+-- C_SpecializationInfo.GetTalentInfo{ specializationIndex, talentIndex } (a table). Returns how, or nil.
+function TALENT.readTalentAPI(wanted, wantedByID, found, how)
+    local tabs = TALENT.call(GetNumTalentTabs)
+    if type(tabs) ~= "number" or isSecret(tabs) then return nil end
+    local modern = C_SpecializationInfo and C_SpecializationInfo.GetTalentInfo
+    if type(GetTalentInfo) ~= "function" and type(modern) ~= "function" then return nil end
+    local read = 0
+    for tab = 1, tabs do
+        local count = TALENT.call(GetNumTalents, tab)
+        for index = 1, (type(count) == "number" and not isSecret(count)) and count or 0 do
+            local name, rank, spellID
+            if type(GetTalentInfo) == "function" then
+                local _
+                name, _, _, _, rank = TALENT.call(GetTalentInfo, tab, index)
+            else
+                local info = TALENT.call(modern, { specializationIndex = tab, talentIndex = index })
+                if type(info) == "table" then name, rank, spellID = info.name, info.rank, info.spellID end
+            end
+            if type(name) == "string" and not isSecret(name) then
+                read = read + 1
+                TALENT.found((spellID and wantedByID[spellID]) or wanted[name], rank, "talent tree", found, how)
+            end
+        end
+    end
+    if read == 0 then return nil end
+    return string.format("talent API, %d talents", read)
+end
+
+-- /did talents: reads the tree now and prints (and logs) the source and every talent of the class in TALENT.list.
+function TALENT.status()
+    local class = select(2, UnitClass("player"))
+    TALENT.readAt, TALENT.source, TALENT.known, TALENT.details = -math.huge, nil, {}, {}
+    local lines = {}
+    for _, def in ipairs(TALENT.list) do
+        if def.class == class then
+            local rank = TALENT.rank(def)
+            lines[#lines + 1] = string.format("%s: rank %d (%s), +%g%%%s", def.name, rank,
+                TALENT.how[def.name] or "not read", math.min(rank, def.ranks) * def.perRank * 100,
+                TALENT.details[def.name] and ("; " .. TALENT.details[def.name]) or "")
+        end
+    end
+    table.insert(lines, 1, "tree: " .. tostring(TALENT.source))
+    if #lines == 1 then lines[2] = "no talents of this class are counted" end
+    for _, line in ipairs(lines) do
+        print("DoesItDie talents: " .. line)
+        trace("TALENT " .. line)
+    end
+end
+
+-- A talent's rank: 0 for another class's or one that couldn't be read. Reread at most every 5 s; the last read is
+-- kept, and a change is logged.
+function TALENT.rank(def)
+    local class = select(2, UnitClass("player"))
+    if not def or def.class ~= class then return 0 end
+    local now = GetTime()
+    if now - TALENT.readAt >= 5 then
+        TALENT.readAt = now
+        local found, how = TALENT.readRanks(class)
+        for name, rank in pairs(found) do
+            if rank ~= TALENT.known[name] then
+                local d = TALENT.def(name)
+                trace(string.format("TALENT %s rank %d (%s): +%g%%%s", name, rank, how[name],
+                    math.min(rank, d.ranks) * d.perRank * 100, d.kind == "count" and " per effect" or ""))
+                TALENT.known[name] = rank
+                TALENT.how[name] = how[name]
+            end
+        end
+    end
+    return TALENT.known[def.name] or 0
+end
+
+-- The bonus (0.15 for +15%) of a talent by name, at its current rank.
+function TALENT.bonusOf(name)
+    local def = TALENT.def(name)
+    return def and math.max(0, math.min(TALENT.rank(def), def.ranks)) * def.perRank or 0
+end
+
+-- Rend and Tear: the factor a druid's bleed is cast with (nil for other DoTs and classes).
+function TALENT.castFactor(name, school)
+    if school ~= SCHOOL_MASKS.Physical or select(2, UnitClass("player")) ~= "DRUID" then return nil end
+    return 1 + TALENT.bonusOf("Rend and Tear")
+end
+
+-- Whether one of our DoTs counts as running on its mob at `when`: not avoided, not a doubtful one that never ticked
+-- (it may have missed), cast by then and not yet expired.
+function TALENT.running(dot, when)
+    if dot.avoided or (dot.doubtful and dot.ticksSeen == 0) then return false end
+    return dot.appliedAt <= when + 0.01 and when <= dot.expiresAt
+end
+
+-- Rend and Tear for a melee hit (Ferocious Bite) on the mob keyed `key`: the bonus while one of our bleeds runs
+-- there, else 1; and whether one does.
+function TALENT.bleedingFactor(key)
+    local dots = key and dotsByTarget[key]
+    if not dots then return 1, false end
+    local now = GetTime()
+    for _, dot in pairs(dots) do
+        if dot.talentFactor and dot.school == SCHOOL_MASKS.Physical and TALENT.running(dot, now) then
+            return 1 + TALENT.bonusOf("Rend and Tear"), true
+        end
+    end
+    return 1, false
+end
+
+-- Whether a count talent raises this DoT, and whether a DoT counts toward it.
+function TALENT.countAffects(def, name, school)
+    if def.affects then return def.affects[name] == true end
+    return school == def.school
+end
+function TALENT.countCounts(def, dot)
+    if def.counts then return def.counts[dot.name] == true end
+    return dot.school == def.school
+end
+
+-- Whether a buff (TALENT.buffs) raises a DoT of this school.
+function TALENT.buffCovers(buff, school)
+    if buff.spells then return type(school) == "number" and school ~= SCHOOL_MASKS.Physical end
+    return school == buff.school
+end
+
+-- The factor of the talents that come and go (count talents and buffs) on a hit of `name`/`school` on the mob
+-- keyed `key` at `when`. `self`, a DoT of ours, is counted by the count talents like any other.
+function TALENT.factorFor(key, name, school, when)
+    local factor = 1
+    local class = select(2, UnitClass("player"))
+    for _, def in ipairs(TALENT.list) do
+        if def.kind == "count" and def.class == class and TALENT.countAffects(def, name, school) then
+            local bonus = TALENT.bonusOf(def.name)
+            if bonus > 0 then
+                local n = 0
+                for _, other in pairs(key and dotsByTarget[key] or {}) do
+                    if TALENT.countCounts(def, other) and TALENT.running(other, when) then n = n + 1 end
+                end
+                factor = factor * (1 + bonus * math.min(n, def.cap))
+            end
+        end
+    end
+    for _, buff in pairs(TALENT.buffs) do
+        if buff.startAt <= when and when <= buff.expiresAt and TALENT.buffCovers(buff, school) then
+            factor = factor * buff.factor
+        end
+    end
+    return factor
+end
+
+-- The same for a DoT's tick at `when`.
+function TALENT.dotFactor(dot, when)
+    return TALENT.factorFor(dot.targetKey, dot.name, dot.school, when)
+end
+
+-- Whether a DoT's remaining ticks can differ in size because of these talents (remainingDamage then goes tick by
+-- tick): a count talent of ours covers it, or a buff is running.
+function TALENT.varies(dot)
+    local now = GetTime()
+    for _, buff in pairs(TALENT.buffs) do
+        if buff.expiresAt >= now then return true end
+    end
+    local class = select(2, UnitClass("player"))
+    for _, def in ipairs(TALENT.list) do
+        if def.kind == "count" and def.class == class and TALENT.countAffects(def, dot.name, dot.school)
+            and TALENT.bonusOf(def.name) > 0 then
+            return true
+        end
+    end
+    return false
+end
+
+-- An execute hit's factor on the mob keyed `key` (ns.tracking.hitFactor).
+function TALENT.hitFactor(key, name, school)
+    local now = GetTime()
+    local factor, names = 1, {}
+    local probe = { targetKey = key, name = name, school = school }
+    local amps = key and ampsByTarget[key]
+    for _, amp in pairs(amps or {}) do
+        if not amp.forgotten and not amp.magic and now <= amp.expiresAt and amp.factor ~= 1 and ampCovers(amp, probe) then
+            factor = factor * amp.factor
+            names[#names + 1] = amp.name
+        end
+    end
+    if name == "Ferocious Bite" then
+        local rat, bleeding = TALENT.bleedingFactor(key)
+        if bleeding and rat ~= 1 then
+            factor = factor * rat
+            names[#names + 1] = "Rend and Tear"
+        end
+    end
+    for _, buff in pairs(TALENT.buffs) do
+        if buff.startAt <= now and now <= buff.expiresAt and TALENT.buffCovers(buff, school) then
+            factor = factor * buff.factor
+            names[#names + 1] = buff.name
+        end
+    end
+    return factor, table.concat(names, ", ")
+end
+
+-- A cast that starts a buff or arms a next-cast bonus: a talent ability (TALENT.casts; its tooltip's numbers when
+-- read) or a talent's trigger (Shadow and Flame). Logged as BUFF.
+function TALENT.onCast(name, desc, now)
+    local class = select(2, UnitClass("player"))
+    -- An armed Amplify Curse goes to the next of its curses, whether that one deals damage (Bane of Agony takes it
+    -- in TALENT.factorForCast, right after this) or not (Curse of Weakness, Curse of Exhaustion).
+    local armed = TALENT.armed
+    TALENT.boost = nil
+    if armed and armed.spec.nextCast[name] then
+        TALENT.armed = nil
+        if now <= armed.expiresAt then
+            TALENT.boost = { name = name, factor = armed.factor, source = armed.name }
+            trace(string.format("BUFF %s used by %s", armed.name, name))
+        end
+    end
+    local spec = TALENT.casts[name]
+    if spec and spec.class == class then
+        local bonus, duration = spec.bonus, spec.duration
+        if type(desc) == "string" and not isSecret(desc) then
+            local pct = tonumber(desc:match("deal (%d+)%% more damage")) or tonumber(desc:match("damage done by (%d+)%%"))
+                or tonumber(desc:match("next [%a ]-by (%d+)%%"))
+            if pct and pct > 0 and pct <= 100 then bonus = pct / 100 end
+            local secs = tonumber(desc:match("[Ll]asts (%d+) sec")) or tonumber(desc:match("next (%d+) sec"))
+            if secs and secs > 0 then duration = secs end
+        end
+        if spec.nextCast then
+            TALENT.armed = { name = name, factor = 1 + bonus, expiresAt = now + duration, spec = spec }
+            trace(string.format("BUFF %s: next %s x%.2f, for %gs", name, "Bane of Agony", 1 + bonus, duration))
+        else
+            TALENT.buffs[name] = { name = name, factor = 1 + bonus, school = spec.school, spells = spec.spells,
+                startAt = now, expiresAt = now + duration }
+            trace(string.format("BUFF %s: x%.2f to %s for %gs", name, 1 + bonus,
+                spec.spells and "spells" or ("school " .. tostring(spec.school)), duration))
+        end
+        return
+    end
+    for _, def in ipairs(TALENT.list) do
+        local school = def.kind == "buff" and def.class == class and def.triggers[name]
+        if school then
+            local bonus = TALENT.bonusOf(def.name)
+            if bonus > 0 then
+                TALENT.buffs[def.name .. ":" .. school] = { name = def.name, factor = 1 + bonus, school = school,
+                    startAt = now, expiresAt = now + def.duration }
+                trace(string.format("BUFF %s (%s): x%.2f to school %d for %gs", def.name, name, 1 + bonus, school,
+                    def.duration))
+            end
+        end
+    end
+end
+
+-- The factor a DoT cast now keeps for good (dot.talentFactor): Rend and Tear on a druid's bleed, and an armed
+-- Amplify Curse, which the next of its curses uses up (only Bane of Agony deals damage).
+function TALENT.factorForCast(name, school, now)
+    local factor = TALENT.castFactor(name, school)
+    local boost = TALENT.boost
+    TALENT.boost = nil
+    if boost and boost.name == name and TALENT.casts[boost.source].boosts[name] then
+        factor = (factor or 1) * boost.factor
+        trace(string.format("BUFF %s on %s: x%.2f", boost.source, name, boost.factor))
+    end
+    return factor
+end
+
+-- A finisher's duration for the points spent, from its tooltip's table ("1 point : 2 seconds", "5 points: 6
+-- seconds"); unknown points take the first row (the shortest, errs low). Nil if the tooltip has no such table.
+function TALENT.durationForPoints(desc, points)
+    if type(desc) ~= "string" or isSecret(desc) then return nil end
+    local first
+    for p, secs in desc:gmatch("(%d+) points?%s*:%s*(%d+) sec") do
+        p, secs = tonumber(p), tonumber(secs)
+        first = first or secs
+        if points and p == points then return secs end
+    end
+    return first
+end
+
+-- Drops buffs that ran out (from housekeep).
+function TALENT.expire(now)
+    for key, buff in pairs(TALENT.buffs) do
+        if buff.expiresAt < now - 60 then TALENT.buffs[key] = nil end
+    end
+    if TALENT.armed and TALENT.armed.expiresAt < now then TALENT.armed = nil end
+end
+
+-- Sizes learned before a talent was counted already hold its bonus. Rend and Tear (constant on every bleed tick):
+-- the first time a bleed is cast with a known rank, its spell's learned sizes (every combo point key) are divided by
+-- today's factor, once (db.rendAndTearScaled). A count talent (Soul Siphon, Fire Power) gave each tick a different
+-- bonus, so the spell's learned sizes are forgotten once instead (db.talentScaled), the first time it's cast with
+-- the talent known and learned; it falls back to its tooltip (errs low) until it learns again.
+-- A guessed rank (IsPlayerSpell's rank 1, the talent tree unread) is corrected once the tree is read: what was
+-- divided by the guess is multiplied back by guess / real (the bonus was the real one all along). Each spell's entry
+-- is { factor, sure }; `true`, from before entries kept their factor, was always the rank 1 guess (the old talent
+-- API never read Forever's traits, log 2026-12-07).
+function TALENT.migrateRAT(entry, factor)
+    local how = TALENT.how["Rend and Tear"]
+    local sure = not (how and how:find("rank unread"))
+    if entry == true then entry = { factor = 1 + TALENT.def("Rend and Tear").perRank, sure = false } end
+    if entry == nil then return 1 / factor, { factor = factor, sure = sure } end
+    if not entry.sure and sure and entry.factor ~= factor then
+        return entry.factor / factor, { factor = factor, sure = true }
+    end
+    return nil
+end
+
+function TALENT.rescaleLearned(spellID, factor)
+    db.rendAndTearScaled = db.rendAndTearScaled or {}
+    if TALENT.known["Rend and Tear"] == nil then return end
+    local by, entry = TALENT.migrateRAT(db.rendAndTearScaled[spellID], factor)
+    if not by then return end
+    db.rendAndTearScaled[spellID] = entry
+    if by == 1 then return end
+    TALENT.eachLearnedKey(spellID, function(key, size)
+        db.ticks[key] = size * by
+        trace(string.format("TALENT Rend and Tear: learned size %s %.1f -> %.1f (the bonus is applied on top now)",
+            tostring(key), size, size * by))
+    end)
+end
+
+function TALENT.forgetMixedLearning(spellID, name, school)
+    local class = select(2, UnitClass("player"))
+    for _, def in ipairs(TALENT.list) do
+        if def.kind == "count" and def.class == class and TALENT.countAffects(def, name, school)
+            and TALENT.rank(def) > 0 then
+            db.talentScaled = db.talentScaled or {}
+            local done = def.name .. ":" .. tostring(spellID)
+            if not db.talentScaled[done] then
+                db.talentScaled[done] = true
+                TALENT.eachLearnedKey(spellID, function(key, size)
+                    db.ticks[key] = nil
+                    if db.tickWeights then db.tickWeights[key] = nil end
+                    trace(string.format("TALENT %s: learned size %s %.1f forgotten (it held the talent's bonus; "
+                        .. "learned again without it)", def.name, tostring(key), size))
+                end)
+            end
+        end
+    end
+end
+
+function TALENT.eachLearnedKey(spellID, fn)
+    local prefix = tostring(spellID) .. "x"
+    local keys = {}
+    for key, size in pairs(db.ticks) do
+        if key == spellID or (type(key) == "string" and key:sub(1, #prefix) == prefix) then keys[key] = size end
+    end
+    for key, size in pairs(keys) do fn(key, size) end
+end
+
 local function tickMultiplier(dot, number, when)
-    return tickShape(dot, number) * ampFactor(dot, when)
+    return tickShape(dot, number) * ampFactor(dot, when) * (dot.talentFactor or 1) * TALENT.dotFactor(dot, when)
 end
 
 -- A waiting DoT doesn't count toward the marker until its first tick lands (see WAIT_MODES).
@@ -1588,10 +2125,15 @@ local function onPlayerCast(spellID, castGUID)
         if armedTrap and desc:find("Fire trap") then armedTrap = nil end
     end
     if GRASP.spells[name] then return GRASP.arm(spellID, name, desc) end
+    TALENT.onCast(name, desc, GetTime())
     if DEATH_MARK.is(spellID, name) then return DEATH_MARK.cast(key, spellID, name, desc) end
     if IGNORED_SPELLS[name] then return end
+    local isFinisher = isFinisherDescription(desc)
+    local comboPoints, comboSource
+    if isFinisher then comboPoints, comboSource = comboPointsForCast() end
     local ampSpec = DAMAGE_AMPLIFIERS[name]
     if ampSpec and ampSpec.class and select(2, UnitClass("player")) ~= ampSpec.class then ampSpec = nil end
+    if ampSpec and ampSpec.talent and TALENT.bonusOf(ampSpec.talent) <= 0 then ampSpec = nil end -- no talent, no bonus
     if ampSpec and key then
         local avoided = avoidJustBefore(key)
         if avoided and not ampOwnsAvoid(ampSpec.school, avoided.action, avoided.school) then avoided = nil end
@@ -1600,6 +2142,8 @@ local function onPlayerCast(spellID, castGUID)
         else
             local now = GetTime()
             local factor, ampDuration = parseAmplifier(desc, ampSpec, spellID)
+            if ampSpec.talent then factor = 1 + TALENT.bonusOf(ampSpec.talent) end
+            if ampSpec.perPoint then ampDuration = TALENT.durationForPoints(desc, comboPoints) or ampDuration end
             local slot = ampSpec.slot or name
             ampsByTarget[key] = ampsByTarget[key] or {}
             local previous = ampsByTarget[key][slot]
@@ -1611,9 +2155,6 @@ local function onPlayerCast(spellID, castGUID)
                 key ~= unitKey("target") and (" on " .. tostring(key) .. ", the target when sent") or ""))
         end
     end
-    local isFinisher = isFinisherDescription(desc)
-    local comboPoints, comboSource
-    if isFinisher then comboPoints, comboSource = comboPointsForCast() end
     -- Unknown points: parse the lowest entry (errs low), and don't use or teach learned tick sizes.
     local total, school, duration, statedInterval = parseDot(desc, comboPoints or 1)
     if not total then
@@ -1648,9 +2189,17 @@ local function onPlayerCast(spellID, castGUID)
 
     dotsByTarget[key] = dotsByTarget[key] or {}
     local previous = dotsByTarget[key][name]
+    local dotSchool = SCHOOL_BY_NAME[name] or school
+    local ratFactor = TALENT.castFactor(name, dotSchool)
+    if ratFactor then TALENT.rescaleLearned(spellID, ratFactor) end -- before newDot reads the learned size
+    TALENT.forgetMixedLearning(spellID, name, dotSchool)
+    local talentFactor = TALENT.factorForCast(name, dotSchool, now)
     local dot = newDot(spellID, tickKey, name, total, school, duration, statedInterval, now)
     dot.targetKey = key
-    dot.directFactor = ampFactor(dot, now) -- an amplifier on the mob also raises the upfront hit (learnFromMeter)
+    dot.talentFactor = talentFactor
+    -- An amplifier on the mob also raises the upfront hit (learnFromMeter). So may Rend and Tear (Rake's hit, if
+    -- the mob already bleeds); counting it always errs low: the meter's total leaves less for the ticks.
+    dot.directFactor = ampFactor(dot, now) * (talentFactor or 1) * TALENT.dotFactor(dot, now)
     local stacking = STACKING_DOTS[name]
     if stacking and stacking.class and select(2, UnitClass("player")) ~= stacking.class then stacking = nil end
     if previous and stacking then stackOnto(dot, previous, stacking.cap) end
@@ -2359,6 +2908,7 @@ end
 
 local function housekeep(now)
     resolveComboCheck(now)
+    TALENT.expire(now)
     -- An aura preview whose first tick never came was some other aura: drop it and leave the trap armed.
     if trapPreview and now > trapPreview.dot.nextTickAt + TICK_MATCH_WINDOW + 0.5 then
         trace("TRAP aura preview dropped: no first tick on its schedule")
@@ -2465,7 +3015,9 @@ local function remainingDamage(dot)
     end
     local crits = CRIT.factor(dot)
     local hasAmps = dot.targetKey and ampsByTarget[dot.targetKey] ~= nil
-    if not dot.shape and not hasAmps then return ticksLeft * expectedTick(dot) * (dot.stacks or 1) * crits end
+    if not dot.shape and not hasAmps and not TALENT.varies(dot) then
+        return ticksLeft * expectedTick(dot) * (dot.stacks or 1) * (dot.talentFactor or 1) * crits
+    end
     local average, total = expectedTick(dot), 0
     local first = math.max(1, dot.totalTicks - ticksLeft + 1)
     for offset = 0, ticksLeft - 1 do
@@ -2573,6 +3125,35 @@ function ns.tracking.ownDots()
         if #list > 0 then out[key] = list end
     end
     return out
+end
+
+-- Rend and Tear's factor for a melee hit (Ferocious Bite) on the mob behind `unit`: the talent's bonus while one
+-- of our bleeds is running there (one waiting for its first tick may have missed, so it doesn't count), else 1.
+-- The second value says whether a bleed was found (for the log). Others' bleeds can't be seen: errs low.
+function ns.tracking.rendAndTearFactor(unit)
+    return TALENT.bleedingFactor(unitKey(unit or "target"))
+end
+
+-- For Execute.lua's Bite ratio: how much to rescale an old ratio given its saved entry, and the entry to save (nil:
+-- leave it). See TALENT.migrateRAT.
+function ns.tracking.rendAndTearMigrate(entry)
+    local _, factor = ns.tracking.rendAndTearRank()
+    return TALENT.migrateRAT(entry, factor)
+end
+
+-- Rend and Tear's rank (nil while it couldn't be read; 0 for other classes) and its whole factor.
+function ns.tracking.rendAndTearRank()
+    if select(2, UnitClass("player")) ~= "DRUID" then return 0, 1 end
+    local bonus = TALENT.bonusOf("Rend and Tear")
+    return TALENT.known["Rend and Tear"], 1 + bonus
+end
+
+-- What raises an execute hit (Execute.lua) of the spell `name` (English) in school `school` on the mob behind `unit`
+-- right now: our amplifiers there that list it by name (Improved Kidney Shot's stun for Eviscerate; not Curse of the
+-- Elements, which Shadowburn's estimate leaves out to stay low), Rend and Tear for Ferocious Bite while one of our bleeds runs there, and
+-- the talent buffs (Death Wish, Shadow and Flame). The factor, and their names for the log ("" when none).
+function ns.tracking.hitFactor(unit, name, school)
+    return TALENT.hitFactor(unitKey(unit or "target"), name, school)
 end
 
 -- The DoTs on the mob behind `unit` (e.g. "nameplate3"): per-DoT breakdown and total remaining damage.
@@ -3040,6 +3621,8 @@ SlashCmdList.DOESITDIE = function(msg)
         ns.toggleTickViewer()
     elseif cmd == "party" then
         if ns.party then ns.party.status() end
+    elseif cmd == "talents" then
+        TALENT.status()
     else
         for _, line in ipairs({
             "The kill icon on the target's portrait means your DoTs will kill it.",
@@ -3051,6 +3634,7 @@ SlashCmdList.DOESITDIE = function(msg)
             "/did debug - toggle echoing the trace log (casts, ticks, estimates) to chat",
             "/did ticks - show learned tick sizes",
             "/did reset - forget learned tick sizes",
+            "/did talents - which talent ranks are counted, and where they were read (logged)",
             "/did party - party DoTs: who's sharing and whether their DoTs match your target (logged)",
             "/did procs - procs and poisons: what's drawn (/did procs test draws one of your own DoTs that way)",
         }) do print(T(line)) end
