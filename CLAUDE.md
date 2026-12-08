@@ -241,9 +241,13 @@ Consequences for the design:
      Garrote, Rupture and the Eviscerate icon for the stun's seconds at the points spent (`TALENT.durationForPoints`;
      a stun-immune mob that reports no IMMUNE keeps it, errs high). No amplifier at rank 0.
    Ranks: Forever's talents are traits (its talent window, `Blizzard_PlayerSpells/Camelot`, reads `C_Traits` through
-   the spec group's combat config), so `TALENT.readTraits` walks the active config's nodes (`C_ClassTalents.
-   GetActiveConfigID`, else `C_SpecializationInfo.GetCombatConfigIDForSpecGroup`): each entry's definition by spell ID
-   or name, the rank from the node's active entry (or its only one). The old talent API (`GetTalentInfo`, else
+   the spec group's combat config), so `TALENT.readTraits` walks that config's nodes
+   (`C_SpecializationInfo.GetCombatConfigIDForSpecGroup(GetActiveSpecGroup())`, else `C_ClassTalents.
+   GetActiveConfigID`): each entry's definition by spell ID or name, the rank from the node's active entry, or for a
+   one-entry node the highest of `activeRank`, `currentRank` and `ranksPurchased` (which one Forever fills is
+   unverified). A tree that says 0 for a talent whose spell `IsPlayerSpell` knows counts rank 1 (2026-12-07 evening,
+   druid: Rend and Tear read as 0 with the talent taken; that build used `C_ClassTalents` first and `activeRank` only).
+   `/did talents` rereads and prints (and logs) the source, each rank and the node's fields. The old talent API (`GetTalentInfo`, else
    `C_SpecializationInfo.GetTalentInfo`) is the fallback: in game (2026-12-07, druid) it read nothing and Rend and Tear
    fell back to `IsPlayerSpell` = rank 1. `TALENT tree: ...` in the log says which source read it. A size or Bite ratio
    divided by that guess is corrected by guess / real once the rank is read (`TALENT.migrateRAT`). Reread every 5 s,
@@ -330,7 +334,7 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
   the main debugging loop. `/did debug` echoes the log to chat.
 - **Slash commands:** `/did` (options window), `/did skull` (5-second kill icon test with geometry logged), `/did line`,
   `/did debug`, `/did ticks` (learned tick sizes viewer), `/did reset` (forget learned tick sizes and their weights, execute hit ratios, immune counts and crit rates), `/did plates` (nameplate probe, logged), `/did exec`
-  (execute icon for 5 seconds, prints its estimate), `/did procs` (procs and poisons status; `test` draws one of your
+  (execute icon for 5 seconds, prints its estimate), `/did talents` (talent ranks counted, where they were read; logged), `/did procs` (procs and poisons status; `test` draws one of your
   own DoTs that way), `/did party` (party DoTs status, logged).
 - **Tests:** `pip install lupa`, then run the twelve `tools/test_*.py` scripts (`.github/workflows/tests.yml` runs
   them on every pull request and push to main) (use `--update` on

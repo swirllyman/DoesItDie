@@ -200,6 +200,7 @@ local TALENT = {
     buffs = {},     -- source name -> { name, factor, school, spells, startAt, expiresAt }: buffs running now
     known = {},     -- talent name -> rank last read
     how = {},       -- talent name -> how that rank was found
+    details = {},   -- talent name -> the trait node it was read from (for /did talents)
     readAt = -math.huge,
 }
 -- Wrack (Forever warlock talent, a channel; issue #80): "While channeling, your Siphon Life, Corruption, and Bane of
@@ -647,18 +648,22 @@ function TALENT.readRanks(class)
     -- nothing, so Rend and Tear fell back to IsPlayerSpell's rank 1.
     local source = TALENT.readTraits(wanted, wantedByID, found, how)
         or TALENT.readTalentAPI(wanted, wantedByID, found, how)
+    source = source or "unreadable (no trait config, no talent API)"
     if source ~= TALENT.source then
         TALENT.source = source
-        trace("TALENT tree: " .. (source or "unreadable (no trait config, no talent API)"))
+        trace("TALENT tree: " .. source)
     end
     for _, def in pairs(wanted) do
-        if found[def.name] == nil then
-            local known = def.spellID and TALENT.call(IsPlayerSpell, def.spellID)
+        local known = def.spellID and TALENT.call(IsPlayerSpell, def.spellID)
+        if found[def.name] == 0 and known == true then
+            -- The tree says 0 but the talent's spell is known: a rank field we don't read; rank 1 at least.
+            found[def.name], how[def.name] = 1, "tree says 0 but the spell is known, rank unread"
+        elseif found[def.name] == nil then
             if known == true then
                 found[def.name], how[def.name] = 1, "spell known, rank unread"
             elseif known == false then
                 found[def.name], how[def.name] = 0, "spell not known"
-            elseif source then
+            elseif not source:find("^unreadable") then
                 found[def.name], how[def.name] = 0, "not in the talent tree"
             end
         end
@@ -678,10 +683,16 @@ end
 function TALENT.readTraits(wanted, wantedByID, found, how)
     if not (C_Traits and C_Traits.GetConfigInfo) then return nil end
     local ok, result = pcall(function()
-        local configID = C_ClassTalents and TALENT.call(C_ClassTalents.GetActiveConfigID)
-        if type(configID) ~= "number" and C_SpecializationInfo then
+        -- As Forever's talent window does: the active spec group's combat config; C_ClassTalents' active config
+        -- (retail's way) only when that gives none.
+        local configID
+        if C_SpecializationInfo and C_SpecializationInfo.GetCombatConfigIDForSpecGroup then
             local group = TALENT.call(C_SpecializationInfo.GetActiveSpecGroup)
-            configID = TALENT.call(C_SpecializationInfo.GetCombatConfigIDForSpecGroup, group or 1)
+            configID = TALENT.call(C_SpecializationInfo.GetCombatConfigIDForSpecGroup,
+                (type(group) == "number" and not isSecret(group)) and group or 1)
+        end
+        if type(configID) ~= "number" and C_ClassTalents then
+            configID = TALENT.call(C_ClassTalents.GetActiveConfigID)
         end
         if type(configID) ~= "number" or isSecret(configID) then return nil end
         local config = TALENT.call(C_Traits.GetConfigInfo, configID)
@@ -705,13 +716,25 @@ function TALENT.readTraits(wanted, wantedByID, found, how)
                             end
                             local def = (spellID and wantedByID[spellID]) or (type(name) == "string" and wanted[name])
                             if def then
+                                -- The node's rank: its active entry's, else (one entry only) the highest of the
+                                -- node's rank fields (which one Forever fills is unverified; /did talents shows them).
                                 local rank = 0
                                 local active = node.activeEntry
                                 if type(active) == "table" and active.entryID == entryID then
-                                    rank = active.rank or node.activeRank or 0
-                                elseif #node.entryIDs == 1 then
-                                    rank = node.activeRank or node.currentRank or 0
+                                    rank = active.rank or 0
                                 end
+                                if #node.entryIDs == 1 then
+                                    for _, field in ipairs({ "activeRank", "currentRank", "ranksPurchased" }) do
+                                        local v = node[field]
+                                        if type(v) == "number" and v > rank then rank = v end
+                                    end
+                                end
+                                TALENT.details[def.name] = string.format("node %s entry %s: activeRank %s, "
+                                    .. "currentRank %s, ranksPurchased %s, activeEntry %s, %d entries",
+                                    tostring(nodeID), tostring(entryID), tostring(node.activeRank),
+                                    tostring(node.currentRank), tostring(node.ranksPurchased),
+                                    type(active) == "table" and (tostring(active.entryID) .. " rank "
+                                        .. tostring(active.rank)) or "none", #node.entryIDs)
                                 TALENT.found(def, rank, "trait tree", found, how)
                             end
                         end
@@ -752,6 +775,27 @@ function TALENT.readTalentAPI(wanted, wantedByID, found, how)
     end
     if read == 0 then return nil end
     return string.format("talent API, %d talents", read)
+end
+
+-- /did talents: reads the tree now and prints (and logs) the source and every talent of the class in TALENT.list.
+function TALENT.status()
+    local class = select(2, UnitClass("player"))
+    TALENT.readAt, TALENT.source, TALENT.known, TALENT.details = -math.huge, nil, {}, {}
+    local lines = {}
+    for _, def in ipairs(TALENT.list) do
+        if def.class == class then
+            local rank = TALENT.rank(def)
+            lines[#lines + 1] = string.format("%s: rank %d (%s), +%g%%%s", def.name, rank,
+                TALENT.how[def.name] or "not read", math.min(rank, def.ranks) * def.perRank * 100,
+                TALENT.details[def.name] and ("; " .. TALENT.details[def.name]) or "")
+        end
+    end
+    table.insert(lines, 1, "tree: " .. tostring(TALENT.source))
+    if #lines == 1 then lines[2] = "no talents of this class are counted" end
+    for _, line in ipairs(lines) do
+        print("DoesItDie talents: " .. line)
+        trace("TALENT " .. line)
+    end
 end
 
 -- A talent's rank: 0 for another class's or one that couldn't be read. Reread at most every 5 s; the last read is
@@ -994,7 +1038,8 @@ end
 -- is { factor, sure }; `true`, from before entries kept their factor, was always the rank 1 guess (the old talent
 -- API never read Forever's traits, log 2026-12-07).
 function TALENT.migrateRAT(entry, factor)
-    local sure = TALENT.how["Rend and Tear"] ~= "spell known, rank unread"
+    local how = TALENT.how["Rend and Tear"]
+    local sure = not (how and how:find("rank unread"))
     if entry == true then entry = { factor = 1 + TALENT.def("Rend and Tear").perRank, sure = false } end
     if entry == nil then return 1 / factor, { factor = factor, sure = sure } end
     if not entry.sure and sure and entry.factor ~= factor then
@@ -3416,6 +3461,8 @@ SlashCmdList.DOESITDIE = function(msg)
         ns.toggleTickViewer()
     elseif cmd == "party" then
         if ns.party then ns.party.status() end
+    elseif cmd == "talents" then
+        TALENT.status()
     else
         for _, line in ipairs({
             "The kill icon on the target's portrait means your DoTs will kill it.",
@@ -3427,6 +3474,7 @@ SlashCmdList.DOESITDIE = function(msg)
             "/did debug - toggle echoing the trace log (casts, ticks, estimates) to chat",
             "/did ticks - show learned tick sizes",
             "/did reset - forget learned tick sizes",
+            "/did talents - which talent ranks are counted, and where they were read (logged)",
             "/did party - party DoTs: who's sharing and whether their DoTs match your target (logged)",
             "/did procs - procs and poisons: what's drawn (/did procs test draws one of your own DoTs that way)",
         }) do print(T(line)) end

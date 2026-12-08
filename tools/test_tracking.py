@@ -180,6 +180,7 @@ function api.reset(waitMode, estimateDuringCast)
     playerClass = "DRUID"
     talentRank, TALENT.known, TALENT.readAt, db.rendAndTearScaled, db.talentScaled = nil, {}, -math.huge, nil, nil
     otherTalents, TALENT.buffs, TALENT.armed, TALENT.source = {}, {}, nil, nil
+    TALENT.how, TALENT.details, knownSpells = {}, {}, {}
     C_Traits, C_ClassTalents, C_Spell = nil, nil, nil
     channelInfo = nil
     channel.pending, channel.recent, channel.dot = nil, nil, nil
@@ -207,7 +208,7 @@ function api.traits(ranks)
     C_Spell = { GetSpellName = function(id) if id == 1223246 then return "Rend and Tear" end end }
     C_ClassTalents = { GetActiveConfigID = function() return 7 end }
     local nodes = {
-        [1] = { entryIDs = { 11 }, activeRank = ranks["Rend and Tear"] or 0 },
+        [1] = { entryIDs = { 11 }, activeRank = ranks["Rend and Tear"] or 0, currentRank = ranks.current or 0 },
         [2] = { entryIDs = { 21, 22 }, activeRank = ranks["Soul Siphon"] or 0,
             activeEntry = (ranks["Soul Siphon"] or 0) > 0 and { entryID = 22, rank = ranks["Soul Siphon"] } or nil },
         [3] = { entryIDs = { 31 }, activeRank = ranks["Fire Power"] or 0 },
@@ -227,6 +228,12 @@ function api.traits(ranks)
     db.rendAndTearScaled = setmetatable({}, { __index = function() return { sure = true } end })
 end
 -- A spell rescaled by an earlier build with the rank 1 guess (db.rendAndTearScaled[spellID] = true).
+-- IsPlayerSpell's answer for a spell (nil: the function says nothing).
+knownSpells = {}
+function IsPlayerSpell(id) return knownSpells[id] end
+function api.knowsSpell(id, known) knownSpells[id] = known end
+function api.talentStatus() local out = {}; local p = print; print = function(l) out[#out + 1] = l end
+    TALENT.status(); print = p; return table.concat(out, "\\n") end
 function api.ratGuessed(spellID) db.rendAndTearScaled = { [spellID] = true } end
 function api.migrateTalents() db.talentScaled = {} end
 -- What an execute hit of `name` (English) in `school` gets on the target now.
@@ -1533,6 +1540,16 @@ sim.reset(); traits({"Rend and Tear": 5}); sim.ratGuessed(2); sim.learn(2, 14.56
 check("  a size divided by the rank 1 guess is corrected once: 14.56 x 1.03 / 1.15", round(sim.learned(2), 2), 13.04)
 sim.cast(2)
 check("  and only once", round(sim.learned(2), 2), 13.04)
+# In game (2026-12-07 evening) the tree read Rend and Tear as 0 although the talent was taken: other rank fields
+# count too (the highest wins), and a known spell is at least rank 1.
+sim.reset(); traits({"Rend and Tear": 0, "current": 4}); sim.learn(2, 13); sim.cast(2)
+check("  activeRank 0 but currentRank 4: Rake 3 x 13 x 1.12 = 44", sim.marker(), "44 dmg from 1 DoT(s)")
+sim.reset(); traits({"Rend and Tear": 0}); sim.knowsSpell(1223246, True); sim.learn(2, 13); sim.cast(2)
+check("  the tree says 0 but the spell is known: rank 1 (40)", sim.marker(), "40 dmg from 1 DoT(s)")
+sim.reset(); traits({"Rend and Tear": 5})
+status = sim.talentStatus()
+check("  /did talents prints the source and the node", ("tree: trait config 7" in status,
+    "Rend and Tear: rank 5 (trait tree), +15%; node 1 entry 11: activeRank 5" in status), (True, True))
 sim.reset(); traits({"Rend and Tear": 0}); sim.learn(2, 13); sim.cast(2)
 check("  rank 0 there: 39", sim.marker(), "39 dmg from 1 DoT(s)")
 sim.reset(); sim.playerClass("WARLOCK"); traits({"Soul Siphon": 3}); sim.learn(1, 25); sim.cast(1)
