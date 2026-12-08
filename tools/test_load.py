@@ -1484,6 +1484,72 @@ step("  a path that doesn't exist: back to the automatic search", lambda: H.upda
 check("  on Plater's bar again", ns.plateBarStatus(), "found: unitFrame.healthBar")
 G.DoesItDieDB.customPlateHealthBar = ""
 
+# Platynator (from its source, release 554): its displays hang off the plate (or UIParent), anchored to the plate with
+# SetPoint("CENTER", nameplate, ...), .unit = the plate's token, the health widget's StatusBar at .statusBar. A display
+# that still claims the unit but sits elsewhere must not be used: its bar put the marker "floating in space"
+# (CurseForge, 2026-12-07).
+lua.execute("""
+    Platynator = {}
+    OtherPlate = CreateFrame("Frame", "NamePlate7", UIParent)
+    local function platyDisplay(parent, anchor)
+        local d = CreateFrame("Frame", nil, parent)
+        d.unit = "nameplate1"
+        d.GetPoint = function() return "CENTER", anchor, "CENTER", 0, 0 end
+        local health = CreateFrame("Frame", nil, d)
+        health.details = { kind = "health" }
+        health.statusBar = CreateFrame("StatusBar", nil, health)
+        local name = CreateFrame("Frame", nil, d)
+        name.details = { kind = "creatureName" }
+        d.widgets = { name, health }
+        return d, health
+    end
+    StaleDisplay = platyDisplay(UIParent, OtherPlate)
+    StaleBar = StaleDisplay.widgets[2].statusBar
+    savedUIChildren, savedPlateChildren = UIParent.GetChildren, FakePlate.GetChildren
+    UIParent.GetChildren = function(self) return StaleDisplay end
+    FakePlate.GetChildren = function(self) return unpack(self.children) end
+""")
+def platy_cast():
+    H.update(2.1)  # past the display rescan's throttle
+    plate_cast()
+
+
+step("Platynator: only a stale display claims the mob (anchored to another plate)", platy_cast)
+check("  no marker on the stale display's bar", any(m.shown for m in markers_on(G.StaleBar)), False)
+lua.execute("""
+    PlatyDisplay, PlatyHealth = (function()
+        local d = CreateFrame("Frame", nil, FakePlate)
+        d.unit = "nameplate1"
+        d.GetPoint = function() return "CENTER", FakePlate, "CENTER", 0, 12 end
+        local health = CreateFrame("Frame", nil, d)
+        health.details = { kind = "health" }
+        health.statusBar = CreateFrame("StatusBar", nil, health)
+        d.widgets = { health }
+        return d, health
+    end)()
+    PlatyBar = PlatyHealth.statusBar
+""")
+step("Platynator installs its display on the mob's plate", platy_cast)
+platy_markers = markers_on(G.PlatyBar)
+check("  marker on Platynator's health bar", any(m.shown for m in platy_markers), True)
+check("  still none on the stale one", any(m.shown for m in markers_on(G.StaleBar)), False)
+check("  status names it", ns.plateBarStatus(), "Platynator health widget")
+step("/did plates with it", lambda: G.SlashCmdList.DOESITDIE("plates"))
+platy_log = [l for l in G.DoesItDieDB.log.values() if "platyForUnit=" in l]
+check("  probe lists both displays, the stale one off the plate",
+      bool(platy_log) and "onPlate=true" in platy_log[-1] and "onPlate=false" in platy_log[-1], True)
+lua.execute("PlatyHealth:Hide()")
+step("its health widget hidden (a design without one showing)", platy_cast)
+check("  back on Plater's bar, not the stale one", (ns.plateBarStatus(),
+      any(m.shown for m in markers_on(G.StaleBar))), ("found: unitFrame.healthBar", False))
+lua.execute("""
+    Platynator = nil
+    UIParent.GetChildren, FakePlate.GetChildren = savedUIChildren, savedPlateChildren
+    PlatyDisplay:Hide()
+""")
+step("Platynator gone", plate_cast)
+check("  on Plater's bar", ns.plateBarStatus(), "found: unitFrame.healthBar")
+
 # A field that errors when read (frameworks' objects with a throwing __index), searched before Plater's frame: it
 # used to abort the whole search, so Plater's bar was never found (CurseForge, tuwzz).
 lua.execute("""

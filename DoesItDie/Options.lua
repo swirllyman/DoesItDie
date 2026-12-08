@@ -1273,6 +1273,11 @@ local function buildTabs()
     advanced:checkbox("countCrits", "Count crits", { tooltip = "Estimates your DoTs' damage with their usual "
         .. "crits included (the average) instead of none. Closer on average, but the kill icon can show for a "
         .. "target that survives when the ticks don't crit." })
+    advanced:choice("deathMark", "Death Mark burst", lists.deathMarkModes, { tooltip = "Rogue: adds Death Mark's "
+        .. "burst to the estimate while it's up. \"Count stored DoT damage\" counts its share of your DoT ticks "
+        .. "inside its 6 seconds (Garrote and Rupture double), up to the cap: your melee hits are hidden from addons "
+        .. "in combat, so the real burst is usually bigger. \"Assume it reaches its cap\" counts the full cap, which "
+        .. "can show the kill icon for a target that survives if you don't deal enough damage." })
     advanced:checkbox("debug", "Echo trace log to chat",
         { tooltip = "Prints each DoT cast, matched tick and estimate to chat." })
     local learned = advanced:action("Learned tick sizes", "View", toggleTickViewer, { tooltip = "What each of your "
