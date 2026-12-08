@@ -1,5 +1,18 @@
 # DoesItDie
 
+## v0.14.0
+
+- **Platynator nameplates: the marker stays on the health bar.** With Platynator, the marker could float away from the plate, because DoesItDie sometimes picked up a Platynator display that wasn't on that mob's plate. It now only uses the display anchored to the mob's own plate. Joe installed Platynator and checked it in-game. Thanks to everyone who reported it and sent screenshots and `/did plates` output.
+- **Rogues: Death Mark's burst counts toward the kill.** While Death Mark is on your target, the marker and kill icon include the damage it will burst for. Advanced > Death Mark burst picks how it's counted: the stored damage of your DoTs (the default, which runs a little low since your melee is stored too), the full cap, or off. Built by nicolasbrugneaux, using the spell IDs and tooltip reading from h2q4's DeathMarkLine addon, and requested by Vlad3390.
+- **Talents that come and go in a fight now count:**
+  - Druids: **Rend and Tear** on your bleeds (Rake, Rip, Lacerate, Pounce) and on the Ferocious Bite execute icon while one of your bleeds is up.
+  - Warlocks: **Soul Siphon** (Drain Life, Drain Soul and Wrack, per Corruption, Siphon Life and Bane of Agony of yours on the mob), **Shadow and Flame** (after Conflagrate or Shadowburn, also on Shadowburn's execute icon) and **Amplify Curse** (your next Bane of Agony).
+  - Mages: **Fire Power** (per Fire effect of yours on the mob) and **Arcane Power**.
+  - Warriors: **Death Wish**, on Rend and the Execute icon.
+  - Rogues: **Improved Kidney Shot**, on Garrote, Rupture and the Eviscerate icon for the stun's length.
+  - Type `/did talents` to see which ranks DoesItDie found. Drain Life, Drain Soul, Wrack and your Fire DoTs relearn their tick sizes once after updating, so they use tooltip numbers for a fight or two. On non-English clients most of these talents aren't recognized yet (the estimate stays a little low).
+- **Rogues: Hemorrhage adds 40% to Garrote and Rupture**, as after Forever's December 4 hotfix (it was 15%). Thanks to GitHelge.
+
 ## v0.13.0
 
 - **Less CPU when nothing is showing** (issue #78). Out of combat with no target, no focus and none of your DoTs up, DoesItDie now stops its update loops; a target, combat or a cast starts them again at once. Nameplates and the execute icon also only look at the plates on screen, and the marker no longer rebuilds its look 10 times a second. knockatnight measured the addon at a third of all addon time while idle and found all three fixes. One trade-off: while idle, the execute icon beside a low-health mob's nameplate is hidden until you target something or enter combat.
