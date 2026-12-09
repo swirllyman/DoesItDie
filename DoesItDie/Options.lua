@@ -672,6 +672,8 @@ local function createTickViewer()
     title:SetText(T("Learned tick sizes"))
     local close = CreateFrame("Button", nil, viewer, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", -6, -10)
+    -- The template's OnClick goes through HideUIPanel, which does nothing in combat: hide it ourselves.
+    close:SetScript("OnClick", function() viewer:Hide() end)
     local intro = viewer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     intro:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     intro:SetWidth(width - 32)
@@ -1480,6 +1482,8 @@ local function createWindow()
 
     local close = CreateFrame("Button", nil, window, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", -6, -12)
+    -- The template's OnClick goes through HideUIPanel, which does nothing in combat: hide it ourselves.
+    close:SetScript("OnClick", function() window:Hide() end)
 
     -- Presets, right-aligned in the title bar.
     local presetLabel = window:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
