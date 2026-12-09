@@ -1,5 +1,10 @@
 # DoesItDie
 
+## v0.15.0
+
+- **Plater nameplates: the marker now shows on Plater's health bars.** Plater keeps its plates outside the game's own nameplate frames, so DoesItDie never found its health bar and only drew the kill icon beside the plate. It now finds Plater's bar and draws the marker on top of it. Joe installed Plater and checked it in-game. Thanks to opsser, whose patch and write-up (issue #34) showed where the bar was, and to everyone who asked for Plater support.
+- **The options window's close button works in combat.** The X in the corner of `/did` did nothing during a fight; it now closes the window right away.
+
 ## v0.14.0
 
 - **Platynator nameplates: the marker stays on the health bar.** With Platynator, the marker could float away from the plate, because DoesItDie sometimes picked up a Platynator display that wasn't on that mob's plate. It now only uses the display anchored to the mob's own plate. Joe installed Platynator and checked it in-game. Thanks to everyone who reported it and sent screenshots and `/did plates` output.
