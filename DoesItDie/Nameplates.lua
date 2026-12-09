@@ -816,7 +816,12 @@ local function probePlate(unit, index)
         table.insert(parts, "barStrata=" .. call(healthBar.GetFrameStrata, healthBar))
         table.insert(parts, "barRect=" .. call(healthBar.GetRect, healthBar))
         table.insert(parts, "barScale=" .. call(healthBar.GetEffectiveScale, healthBar))
+        table.insert(parts, "barLevel=" .. call(healthBar.GetFrameLevel, healthBar))
+        table.insert(parts, "barAlpha=" .. call(healthBar.GetEffectiveAlpha, healthBar))
     end
+    table.insert(parts, "plateVisible=" .. call(plate.IsVisible, plate))
+    table.insert(parts, "plateAlpha=" .. call(plate.GetEffectiveAlpha, plate))
+    table.insert(parts, "plateStrata=" .. call(plate.GetFrameStrata, plate))
     -- Platynator: which display frames we know of, and which unit each shows.
     if Platynator then
         pcall(scanPlatyDisplays, plate)
@@ -834,6 +839,14 @@ local function probePlate(unit, index)
     if w then
         table.insert(parts, "markerRect=" .. call(w.marker.GetRect, w.marker))
         table.insert(parts, "markerOnBar=" .. tostring(w.healthBar == healthBar))
+        -- Whether the marker is drawn at all, and in which layer (a marker under the bar is shown but unseen).
+        table.insert(parts, "markerShown=" .. call(w.marker.IsShown, w.marker))
+        table.insert(parts, "markerVisible=" .. call(w.marker.IsVisible, w.marker))
+        table.insert(parts, "markerAlpha=" .. call(w.marker.GetEffectiveAlpha, w.marker))
+        table.insert(parts, "markerStrata=" .. call(w.marker.GetFrameStrata, w.marker))
+        table.insert(parts, "markerLevel=" .. call(w.marker.GetFrameLevel, w.marker))
+        table.insert(parts, "markerValue=" .. call(w.marker.GetValue, w.marker))
+        table.insert(parts, "markerScale=" .. call(w.marker.GetEffectiveScale, w.marker))
     end
 
     local bar = testBar(index)
