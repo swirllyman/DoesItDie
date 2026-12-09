@@ -289,12 +289,14 @@ end
 -- Plater: by default ("use_ui_parent") its unit frame is parented to UIParent, not the plate, so the search above
 -- never reaches it either. The plate references it as plate.unitFramePlater (plate.unitFrame too, unless a script
 -- swapped it), with PlaterOnScreen set while Plater draws this unit, and the bar at .healthBar (Plater v664's
--- Plater.lua: CreateUnitFrame on NAME_PLATE_CREATED, PlaterOnScreen on NAME_PLATE_UNIT_ADDED/REMOVED).
+-- Plater.lua: CreateUnitFrame on NAME_PLATE_CREATED, PlaterOnScreen on NAME_PLATE_UNIT_ADDED/REMOVED). Returns the
+-- bar and the unit frame, which hosts our widgets: on Blizzard's plate they were drawn under Plater's bar whatever
+-- strata and level they were given (in game, 2026-12-09: only seen faintly through a nearly empty bar).
 local function findPlaterBar(plate)
     local uf = plate.unitFramePlater or plate.unitFrame
     if type(uf) ~= "table" or uf == plate.UnitFrame or uf.PlaterOnScreen ~= true then return nil end
     local bar = uf.healthBar
-    if isStatusBar(bar) and not forbidden(bar) and barShown(bar) then return bar end
+    if isStatusBar(bar) and not forbidden(bar) and barShown(bar) then return bar, uf end
 end
 
 local function autoHealthBar(plate)
@@ -317,7 +319,8 @@ end
 --   * Platynator: its displays aren't tied to one plate (they're reassigned between units, and may hang off
 --     UIParent), so our widgets stay on Blizzard's plate and only anchor to its bar.
 --   * Threat Plates (findThreatPlatesBar): the same, its plate frame hangs off WorldFrame.
---   * Plater (findPlaterBar): the same, its unit frame hangs off UIParent.
+--   * Plater (findPlaterBar): its unit frame hangs off UIParent; our widgets go on that frame (as on EllesmereUI's),
+--     since on Blizzard's plate they were drawn under its bar.
 --   * Blizzard's own bar, while it's shown
 --   * the automatic search (searchHealthBar), for other plate addons
 --   * Blizzard's bar, hidden: only the kill icon is drawn, beside the plate (iconOnly)
@@ -337,8 +340,8 @@ local function findHealthBar(plate, unit)
     if ok and platyBar then return platyBar, plate, "Platynator health widget", true end
     local tpOk, tpBar = pcall(findThreatPlatesBar, plate)
     if tpOk and tpBar then return tpBar, plate, "Threat Plates TPFrame.visual.Healthbar", true end
-    local platerOk, platerBar = pcall(findPlaterBar, plate)
-    if platerOk and platerBar then return platerBar, plate, "Plater unitFrame.healthBar", true end
+    local platerOk, platerBar, platerFrame = pcall(findPlaterBar, plate)
+    if platerOk and platerBar then return platerBar, platerFrame, "Plater unitFrame.healthBar", true end
 
     local unitFrame = plate.UnitFrame
     local blizzard, blizzardPath
@@ -454,7 +457,8 @@ local function attachWidgets(w, healthBar, matchStrata)
     w.iconBar:SetFrameLevel(level + 21)
 end
 
--- pooledHost: host is a plate addon's own pooled frame (EllesmereUI), not Blizzard's nameplate.
+-- pooledHost: host is a plate addon's own frame (EllesmereUI's pooled plate, Plater's unit frame), not Blizzard's
+-- nameplate.
 local function createWidgets(host, healthBar, pooledHost, matchStrata)
     local w = { host = host }
 

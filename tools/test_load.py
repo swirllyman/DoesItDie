@@ -1649,6 +1649,7 @@ lua.execute("""
 step("Plater plate under UIParent", lambda: (plate_cast(), fresh_search()))
 check("  its bar found", ns.plateBarStatus(), "Plater unitFrame.healthBar")
 check("  marker on it", len(markers_on(G.UIParentPlaterBar)), 1)
+check("  on Plater's unit frame, not the plate", [G.rawequal(m.parent, G.FakePlate.unitFramePlater) for m in markers_on(G.UIParentPlaterBar)], [True])
 lua.execute("FakePlate.unitFramePlater.PlaterOnScreen = false")
 step("Plater not drawing this unit", fresh_search)
 check("  its bar not used", ns.plateBarStatus() == "Plater unitFrame.healthBar", False)
