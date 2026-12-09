@@ -1636,8 +1636,27 @@ lua.execute("FakePlate.TPFrame.Active = false")
 step("Threat Plates not drawing this unit", fresh_search)
 check("  its bar not used", ns.plateBarStatus() == "Threat Plates TPFrame.visual.Healthbar", False)
 
+# Plater, as v664 builds it with its default use_ui_parent: the unit frame is parented to UIParent (not the plate),
+# referenced as plate.unitFramePlater and plate.unitFrame, PlaterOnScreen while drawing the unit, bar at .healthBar.
+lua.execute("""
+    ThreatBar:Hide(); FakePlate.TPFrame = nil
+    local uf = CreateFrame("Button", "NamePlate1PlaterUnitFrame", UIParent)
+    uf.healthBar = CreateFrame("StatusBar", nil, uf)
+    uf.PlaterOnScreen = true
+    FakePlate.unitFramePlater, FakePlate.unitFrame = uf, uf
+    UIParentPlaterBar = uf.healthBar
+""")
+step("Plater plate under UIParent", lambda: (plate_cast(), fresh_search()))
+check("  its bar found", ns.plateBarStatus(), "Plater unitFrame.healthBar")
+check("  marker on it", len(markers_on(G.UIParentPlaterBar)), 1)
+check("  on Plater's unit frame, not the plate", [G.rawequal(m.parent, G.FakePlate.unitFramePlater) for m in markers_on(G.UIParentPlaterBar)], [True])
+lua.execute("FakePlate.unitFramePlater.PlaterOnScreen = false")
+step("Plater not drawing this unit", fresh_search)
+check("  its bar not used", ns.plateBarStatus() == "Plater unitFrame.healthBar", False)
+
 # Nothing readable and Blizzard's bar hidden: the kill icon alone, beside the plate (as before v0.7.0).
-lua.execute("ThreatBar:Hide(); FakePlate.TPFrame, FakePlate.aaaBomb = nil, nil")
+lua.execute("UIParentPlaterBar:Hide(); FakePlate.unitFramePlater, FakePlate.unitFrame = nil, nil")
+lua.execute("FakePlate.TPFrame, FakePlate.aaaBomb = nil, nil")
 step("a plate addon we can't read", fresh_search)
 check("  status says so", "kill icon only" in ns.plateBarStatus(), True)
 blizzard_markers = markers_on(G.FakePlate.UnitFrame.healthBar)
