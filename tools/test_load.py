@@ -1538,6 +1538,44 @@ step("/did plates with it", lambda: G.SlashCmdList.DOESITDIE("plates"))
 platy_log = [l for l in G.DoesItDieDB.log.values() if "platyForUnit=" in l]
 check("  probe lists both displays, the stale one off the plate",
       bool(platy_log) and "onPlate=true" in platy_log[-1] and "onPlate=false" in platy_log[-1], True)
+# Platynator's target display at a fixed place on screen (CurseForge, 2026-12-10): it claims the target's plate token
+# but is anchored to UIParent, not to any plate. The marker goes on it too, only while that plate is the target's.
+lua.execute("""
+    FixedDisplay = CreateFrame("Frame", nil, UIParent)
+    FixedDisplay.unit = "nameplate1"
+    FixedDisplay.GetPoint = function() return "CENTER", UIParent, "CENTER", 0, -200 end
+    local health = CreateFrame("Frame", nil, FixedDisplay)
+    health.details = { kind = "health" }
+    health.statusBar = CreateFrame("StatusBar", nil, health)
+    FixedDisplay.widgets = { health }
+    FixedBar = health.statusBar
+    UIParent.GetChildren = function(self) return StaleDisplay, FixedDisplay end
+    savedTargetPlate = C_NamePlate.GetNamePlateForUnit
+""")
+step("a fixed Platynator display claims the mob, but it isn't the target", platy_cast)
+check("  no marker on the fixed display", any(m.shown for m in markers_on(G.FixedBar)), False)
+lua.execute("""
+    C_NamePlate.GetNamePlateForUnit = function(unit)
+        return savedTargetPlate(unit == "target" and "nameplate1" or unit)
+    end
+""")
+step("the mob is the target: Platynator's fixed target display", platy_cast)
+check("  marker on the fixed target display's bar", any(m.shown for m in markers_on(G.FixedBar)), True)
+check("  and still on the mob's own plate", any(m.shown for m in markers_on(G.PlatyBar)), True)
+check("  never on the stale display (anchored to another plate)", any(m.shown for m in markers_on(G.StaleBar)),
+      False)
+step("/did plates with it", lambda: G.SlashCmdList.DOESITDIE("plates"))
+check("  probe logs the fixed target display",
+      any("platyTarget=fixedDisplay" in l for l in G.DoesItDieDB.log.values()), True)
+lua.execute("FixedDisplay:Hide()")
+step("Platynator hides the fixed display", lambda: H.update(0.2))
+check("  its marker goes away", any(m.shown for m in markers_on(G.FixedBar)), False)
+check("  the plate's stays", any(m.shown for m in markers_on(G.PlatyBar)), True)
+lua.execute("""
+    C_NamePlate.GetNamePlateForUnit = savedTargetPlate
+    UIParent.GetChildren = function(self) return StaleDisplay end
+""")
+
 lua.execute("PlatyHealth:Hide()")
 step("its health widget hidden (a design without one showing)", platy_cast)
 check("  back on Plater's bar, not the stale one", (ns.plateBarStatus(),

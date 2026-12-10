@@ -74,17 +74,28 @@ local function isPlatyDisplay(frame)
     return type(frame.widgets) == "table" and type(frame.Install) == "function" and type(frame.SetUnit) == "function"
 end
 
-local function scanPlatyDisplays(plate)
+-- deep: also looks inside UIParent's frames named Platynator..., in case its fixed target display hangs off a
+-- container of its own (see findPlatyTargetBar).
+local function scanPlatyDisplays(plate, deep)
     for _, parent in ipairs({ UIParent, plate }) do
         for _, child in ipairs({ parent:GetChildren() }) do
             if not platyDisplays[child] and isPlatyDisplay(child) then platyDisplays[child] = true end
+            if deep and parent == UIParent then
+                local okName, name = pcall(child.GetName, child)
+                if okName and type(name) == "string" and not isSecret(name) and name:find("^Platynator") then
+                    for _, inner in ipairs({ child:GetChildren() }) do
+                        if not platyDisplays[inner] and isPlatyDisplay(inner) then platyDisplays[inner] = true end
+                    end
+                end
+            end
         end
     end
 end
 
 -- Whether a display sits on this plate: anchored to it, or (anchor unreadable) a child of it. A display that still
 -- claims the unit but hangs elsewhere (another plate, UIParent's center) is stale, and its bar would put our marker
--- "floating in space" (CurseForge report, 2026-12-07).
+-- "floating in space" (CurseForge report, 2026-12-07). One exception, drawn separately: Platynator's fixed target
+-- display (findPlatyTargetBar below), which may well be what that report saw.
 local function platyOnPlate(display, plate)
     local ok, _, relativeTo = pcall(display.GetPoint, display, 1)
     if ok and type(relativeTo) == "table" then return relativeTo == plate end
@@ -124,6 +135,53 @@ local function findPlatynatorBar(plate, unit)
     return platyBarFor(plate, unit)
 end
 
+-- Platynator can show the target's plate at a fixed place on screen instead of over the mob (CurseForge,
+-- user_jk9ehx3xncgxuuup, 2026-12-09/10: the marker showed on the mob's own plate, not on that fixed target display).
+-- Not read from Platynator's source (couldn't be fetched): taken to be a display that claims the target's plate
+-- token (or "target") and is shown, but sits elsewhere: anchored to neither this plate nor any other nameplate
+-- (a display anchored to another plate is the stale case above). Only looked for on the target's plate, so a
+-- leftover display for some other mob can't draw a marker in the middle of the screen. /did plates logs it
+-- (platyTarget=).
+local function isNameplateFrame(frame)
+    if type(frame) ~= "table" then return false end
+    if frame.namePlateUnitToken ~= nil then return true end
+    local ok, name = pcall(frame.GetName, frame)
+    return ok and type(name) == "string" and not isSecret(name) and name:find("^NamePlate%d+$") ~= nil
+end
+
+local function platyOnOtherPlate(display, plate)
+    local ok, _, relativeTo = pcall(display.GetPoint, display, 1)
+    if ok and type(relativeTo) == "table" then return relativeTo ~= plate and isNameplateFrame(relativeTo) end
+    local okParent, parent = pcall(display.GetParent, display)
+    return okParent and parent ~= plate and isNameplateFrame(parent)
+end
+
+local function platyTargetBarFor(plate, unit)
+    for display in pairs(platyDisplays) do
+        local ok, bar = pcall(function()
+            if display.unit ~= unit and display.unit ~= "target" then return nil end
+            if not display:IsVisible() or platyOnPlate(display, plate) or platyOnOtherPlate(display, plate) then
+                return nil
+            end
+            return platyHealthBar(display)
+        end)
+        if ok and bar then return bar end
+    end
+end
+
+local platyTargetLastScan = -math.huge
+
+local function findPlatyTargetBar(plate, unit)
+    if not (Platynator and unit) then return nil end
+    local bar = platyTargetBarFor(plate, unit)
+    if bar then return bar end
+    local now = GetTime()
+    if now - platyTargetLastScan < PLATY_RESCAN_INTERVAL then return nil end
+    platyTargetLastScan = now
+    scanPlatyDisplays(plate, true)
+    return platyTargetBarFor(plate, unit)
+end
+
 -- For /did plates: every Platynator display claiming the unit, and why it is or isn't used.
 local function screenRect(region, label)
     local okRect, left, bottom, width, height = pcall(region.GetRect, region)
@@ -138,7 +196,7 @@ end
 local function platyProbe(plate, unit)
     local lines = { screenRect(plate, "plateScreen") }
     for display in pairs(platyDisplays) do
-        if display.unit == unit then
+        if display.unit == unit or display.unit == "target" then
             local _, point, relativeTo = pcall(display.GetPoint, display, 1)
             local where = relativeTo == plate and "plate" or (relativeTo == UIParent and "UIParent")
                 or (type(relativeTo) == "table" and (relativeTo.GetName and relativeTo:GetName() or "other"))
@@ -146,10 +204,10 @@ local function platyProbe(plate, unit)
             local parent = display:GetParent()
             local bar = platyHealthBar(display)
             local rect = bar and screenRect(bar, "barScreen") or "no health widget"
-            table.insert(lines, string.format("{shown=%s visible=%s parent=%s anchor=%s:%s onPlate=%s %s}",
-                tostring(display:IsShown()), tostring(display:IsVisible()),
+            table.insert(lines, string.format("{unit=%s shown=%s visible=%s parent=%s anchor=%s:%s onPlate=%s otherPlate=%s %s}",
+                tostring(display.unit), tostring(display:IsShown()), tostring(display:IsVisible()),
                 parent == plate and "plate" or (parent == UIParent and "UIParent" or "other"), tostring(point), where,
-                tostring(platyOnPlate(display, plate)), rect))
+                tostring(platyOnPlate(display, plate)), tostring(platyOnOtherPlate(display, plate)), rect))
         end
     end
     return table.concat(lines, " ")
@@ -645,6 +703,23 @@ local function updatePlate(unit, plate, db)
     if drawPlate(w, entries, total, UnitHealthMax(unit), UnitHealth(unit), db) and iconOnly then w.marker:Hide() end
 end
 
+-- Platynator's fixed target display (findPlatyTargetBar): the target's marker and kill icon drawn a second time, on
+-- that display's bar. The widgets hang off a frame of our own (the display isn't the plate's, and Platynator may
+-- reassign it), in the bar's strata, and are hidden by the refresh whenever no such display shows.
+local platyTargetHost = CreateFrame("Frame", nil, UIParent)
+platyTargetHost:SetAllPoints(UIParent)
+
+local function updatePlatyTarget(unit, plate, db)
+    if not Platynator then return end
+    local entries, total = ns.dotBreakdownForUnit(unit)
+    if total <= 0 or unitIsDead(unit) then return end
+    local ok, bar = pcall(findPlatyTargetBar, plate, unit)
+    if not ok or not bar or not barShown(bar) then return end
+    seenHosts[platyTargetHost] = true
+    local w = widgetsFor(platyTargetHost, bar, false, true)
+    drawPlate(w, entries, total, UnitHealthMax(unit), UnitHealth(unit), db)
+end
+
 -- The options window's mock nameplate: { plate, healthBar } plus its preview state ({ health, dots } in % of
 -- max health), or nil. Drawn by the same code as real plates, with plain numbers.
 local previewPlate, previewState
@@ -706,12 +781,15 @@ local function refreshPlates()
         updatePreviewPlate(db)
     end
     if db and db.nameplateMode ~= "off" and C_NamePlate and C_NamePlate.GetNamePlateForUnit then
+        -- The target's plate, by frame (UnitIsUnit is secret in dungeons), for Platynator's fixed target display.
+        local targetPlate = Platynator and UnitExists("target") and select(2, pcall(C_NamePlate.GetNamePlateForUnit, "target"))
         for unit in pairs(visiblePlates) do
             if UnitExists(unit) then
                 local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, unit)
                 local forbidden = ok and plate and plate.IsForbidden and plate:IsForbidden()
                 if ok and plate and not forbidden then
                     updatePlate(unit, plate, db)
+                    if plate == targetPlate then updatePlatyTarget(unit, plate, db) end
                 end
             end
         end
@@ -836,6 +914,13 @@ local function probePlate(unit, index)
         end
         table.insert(parts, "platyDisplays=" .. known .. " units=" .. table.concat(units, ","))
         table.insert(parts, "platyForUnit=" .. select(2, pcall(platyProbe, plate, unit)))
+        local okTarget, targetPlate = pcall(C_NamePlate.GetNamePlateForUnit, "target")
+        if okTarget and targetPlate == plate then
+            pcall(scanPlatyDisplays, plate, true)
+            local okBar, targetBar = pcall(platyTargetBarFor, plate, unit)
+            table.insert(parts, "platyTarget=" .. (okBar and targetBar and screenRect(targetBar, "fixedDisplay")
+                or "none"))
+        end
         local childCount = select("#", plate:GetChildren())
         table.insert(parts, "plateChildren=" .. childCount)
     end
