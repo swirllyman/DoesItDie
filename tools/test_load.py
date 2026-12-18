@@ -644,10 +644,20 @@ def hammer_fight(casts, meter_total):
                     ex.takeTally())
 
 
-# Two casts averaging 600 with 10% crits at 1.5x: 600 / 1.05 = 571.4 a hit, vs the tooltip's 498 average.
+def first_learned(reading, casts):
+    """The ratio saved by a spell's first fight: the tooltip (1) counts as 3 casts (LEARN_PRIOR_WEIGHT)."""
+    return round((3 + reading * casts) / (3 + casts), 3)
+
+
+def meter(spell_id, total):
+    return lua.table_from([lua.table_from({"spellID": spell_id, "totalAmount": total})])
+
+
+# Two casts averaging 600 with 10% crits at 1.5x: 600 / 1.05 = 571.4 a hit, vs the tooltip's 498 average. No hit
+# came in for these casts (and timers don't run here), so their crits are taken out with the crit chance.
 check("learned from the damage meter", hammer_fight(2, 1200), 1)
-check("  ratio saved", G.DoesItDieDB.execRatios[24239].ratio, round(1200 / 1.05 / 996, 3))
-check("  estimate scales the low end", round(estimate()), round(474 * round(1200 / 1.05 / 996, 3)))
+check("  ratio saved", G.DoesItDieDB.execRatios[24239].ratio, first_learned(1200 / 1.05 / 996, 2))
+check("  estimate scales the low end", round(estimate()), round(474 * first_learned(1200 / 1.05 / 996, 2)))
 check("a meter total far off the tooltip isn't learned", hammer_fight(1, 5000), 0)
 
 lua.execute("""playerClass = "WARRIOR" """)
@@ -665,13 +675,17 @@ def execute_fight(rage_readable):
     return ex.learn(lua.table_from([lua.table_from({"spellID": 20662, "totalAmount": 1100})]), ex.takeTally())
 
 
-check("Execute without readable rage isn't learned", execute_fight(False), 0)
-check("  and the estimate is the base 600", estimate(), 600)
-check("  log says why", any("rage wasn't readable" in l for l in exec_log()), True)
+# Rage hidden at the cast (Forever hides it in combat): counted as none, as the estimate does, so the fight still
+# teaches the ratio instead of being skipped. 600 expected; 1100 with 20% crits at 2x is 916.7 a hit.
+check("Execute without readable rage learns, counting no extra rage", execute_fight(False), 1)
+rage_hidden = first_learned(1100 / 1.2 / 600, 1)
+check("  ratio", G.DoesItDieDB.execRatios[20662].ratio, rage_hidden)
+check("  not skipped for the rage", any("rage wasn't readable" in l for l in exec_log()), False)
+check("  and the estimate is the base 600 times it", round(estimate(), 2), round(600 * rage_hidden, 2))
 lua.execute("function UnitPower(unit, kind) if kind == 1 then return rage end return 0 end")
-# 40 rage at send: 600 + 375 = 975 expected; a 1100 hit with 20% crits at 2x is 1100 / 1.2 = 916.7 a hit.
+# 40 rage at send: 600 + 375 = 975 expected; blended with the first fight (the prior's 3 casts and its 1).
 check("Execute with readable rage learns", execute_fight(True), 1)
-check("  ratio", G.DoesItDieDB.execRatios[20662].ratio, round(1100 / 1.2 / 975, 3))
+check("  ratio", G.DoesItDieDB.execRatios[20662].ratio, round((rage_hidden * 4 + 1100 / 1.2 / 975) / 5, 3))
 step("/did exec prints the estimate and shows the icon", lambda: (G.SlashCmdList.DOESITDIE("exec"), H.update(0.2)))
 check("  printed", "Execute: 600 + 25 rage x 15" in chat_text(), True)
 check("  shown for the test", G.DoesItDieExecute.shown, True)
@@ -785,7 +799,7 @@ check("Bite without readable combo points isn't learned", bite_fight(False), 0)
 check("  log says why", any("combo points weren't readable" in l for l in exec_log()), True)
 # 5 points read, 40 extra energy: 510 + 80 = 590 expected; 700 with 20% crits at 2x is 583.3 a hit.
 check("Bite with readable points learns", bite_fight(True), 1)
-check("  ratio", G.DoesItDieDB.execRatios[22828].ratio, round(700 / 1.2 / 590, 3))
+check("  ratio", G.DoesItDieDB.execRatios[22828].ratio, first_learned(700 / 1.2 / 590, 1))
 # Rend and Tear (druid talent): Bite on a mob with one of our bleeds hits 15% harder at 5/5. The estimate adds it, and
 # a Bite cast with it learns the ratio without it.
 G.DoesItDieTestNS = ns
@@ -806,7 +820,7 @@ check("  not bleeding: without it", round(estimate(), 2), round((490 + 80) * rat
 G.ratBleeding = True
 G.DoesItDieDB.execRatios[22828] = None
 check("  a Bite with the bonus learns", bite_fight(True), 1)
-check("  the ratio without it", G.DoesItDieDB.execRatios[22828].ratio, round(700 / 1.2 / (590 * 1.15), 3))
+check("  the ratio without it", G.DoesItDieDB.execRatios[22828].ratio, first_learned(700 / 1.2 / (590 * 1.15), 1))
 # Ratios learned before held the bonus on average: divided by the whole bonus once, when the rank is known.
 lua.execute("""
     DoesItDieTestNS.tracking.rendAndTearRank = function() return ratRank, 1 + (ratRank or 0) * 0.03 end
@@ -825,6 +839,63 @@ lua.execute("""
     DoesItDieTestNS.tracking.hitFactor = realHitFactor
     DoesItDieTestNS.tracking.rendAndTearRank = realRatRank
 """)
+# On Forever a hit's amount is hidden in combat but its CRITICAL flag isn't: each Bite counts at its crit size or its
+# normal one, read from the hit nearest its cast event, and a Bite still holding its combo points a moment later
+# missed and is left out. Both are decided OUTCOME_DELAY (0.4 s) after the cast, so timers run here.
+lua.execute("""
+    realAfter, timerQueue = C_Timer.After, {}
+    C_Timer.After = function(t, fn) table.insert(timerQueue, fn) end
+    function runTimers() local q = timerQueue; timerQueue = {}; for _, fn in ipairs(q) do fn() end end
+    comboNow = 5
+    GetComboPoints = function() return comboNow end
+""")
+
+
+def bite_with_hits(guid, hits, points_after):
+    """A 5-point Bite (590 expected: 510 + 40 extra energy x 2), with Physical hits on the target at (offset from its
+    cast event, flag), then its combo points a moment later."""
+    start = G.now + 2
+    G.comboNow = 5
+    G.now = start - 0.5
+    H.fire("UNIT_SPELLCAST_SENT", "player", "", guid, 22828)
+    for when in ("before", "after"):
+        if when == "after":
+            G.now = start
+            H.fire("UNIT_SPELLCAST_SUCCEEDED", "player", guid, 22828)
+        for offset, flag in hits:
+            if (offset < 0) == (when == "before"):
+                G.now = start + offset
+                H.fire("UNIT_COMBAT", "target", "WOUND", flag, 100, 1)
+    G.comboNow = points_after
+    G.now = start + 0.4
+    G.runTimers()
+
+
+G.DoesItDieDB.execRatios[22828] = None
+bite_with_hits("fb-dodged", [(0.1, "")], 5)  # dodged: its points are still there; a white swing landed nearby
+bite_with_hits("fb-landed", [(-0.06, ""), (0, "")], 0)  # a white swing just before it, then its own hit
+check("A dodged Bite (combo points kept) is left out", ex.learn(meter(22828, 600), ex.takeTally()), 1)
+check("  logged", any("missed (still 5 combo points)" in l for l in exec_log()), True)
+check("  the one that landed counts at its normal size, not the crit chance's average",
+      G.DoesItDieDB.execRatios[22828].ratio, first_learned(600 / 590, 1))
+G.DoesItDieDB.execRatios[22828] = None
+bite_with_hits("fb-crit", [(0, "CRITICAL"), (0.3, "")], 0)
+check("A crit Bite, a normal white swing 0.3 s later: read as a crit", ex.learn(meter(22828, 1250), ex.takeTally()), 1)
+check("  counted at twice its size", G.DoesItDieDB.execRatios[22828].ratio, first_learned(1250 / 1180, 1))
+bite_with_hits("fb-unclear", [(0, "CRITICAL"), (0.03, "")], 0)
+check("A white swing with the other flag in the same instant: not learned",
+      ex.learn(meter(22828, 1250), ex.takeTally()), 0)
+check("  log says why", any("crit couldn't be told" in l for l in exec_log()), True)
+bite_with_hits("fb-unseen", [], 0)
+check("No hit seen: not learned", ex.learn(meter(22828, 600), ex.takeTally()), 0)
+# Ratios learned before crits were read cast by cast are forgotten once.
+lua.execute("DoesItDieDB.execRatios[22828] = { ratio = 1.31, weight = 2 }; DoesItDieDB.execLearnVersion = nil")
+H.fire("SPELLS_CHANGED")
+check("Old ratios forgotten once", G.DoesItDieDB.execRatios[22828], None)
+lua.execute("DoesItDieDB.execRatios[22828] = { ratio = 1.1, weight = 2 }")
+H.fire("SPELLS_CHANGED")
+check("  only once", G.DoesItDieDB.execRatios[22828].ratio, 1.1)
+lua.execute("C_Timer.After = realAfter; GetComboPoints = function() return 5 end")
 # Options' "Reset learned tick sizes" (ns.resetLearnedTicks) clears execute ratios and active DoT snapshots too.
 lua.execute("DoesItDieDB.ticks[172] = 25")
 G.targetGuid = "Creature-0-1-2-3-3099-000099"

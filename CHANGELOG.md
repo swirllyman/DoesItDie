@@ -1,5 +1,9 @@
 # DoesItDie
 
+## Unreleased
+
+- **Execute icon: Ferocious Bite (and Execute) learn how hard they really hit again.** Forever hides your energy (and, the same way, rage) in combat, so every fight was skipped and the icon never learned from the damage meter: it stayed at the tooltip's low end. Now the energy it can't see counts as none and the fight is learned from. Each fight's crits are read from the hit itself instead of assumed from your crit chance (a fight without a crit used to make the icon later), a Bite or Eviscerate that misses (it keeps its combo points) is left out, and a fight where a crit can't be told apart is skipped. What the icon learned before is forgotten once. Built by Bibazavr from the trace log.
+
 ## v1.0.0
 
 - **Plater nameplates: the marker now shows on Plater's health bars.** Plater keeps its plates outside the game's own nameplate frames, so DoesItDie never found its health bar and only drew the kill icon beside the plate. It now finds Plater's bar and draws the marker on top of it. Joe installed Plater and checked it in-game. Thanks to opsser, whose patch and write-up (issue #34) showed where the bar was, and to everyone who asked for Plater support.

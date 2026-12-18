@@ -8,10 +8,19 @@
 -- The hit is estimated low on purpose (a missing icon costs a GCD; a false one gets you killed):
 --  * the tooltip's low end ("474 to 522" -> 474), which leaves out spell/attack power, times
 --  * a ratio learned from the damage meter after each combat: that spell's total over the casts that landed in
---    it, compared with the tooltip's average. Crits are taken out with the crit chance (readable out of combat);
---    misses stay in, which only lowers the ratio.
+--    it, compared with the tooltip's average. Crits are taken out cast by cast: the hit's CRITICAL flag stays
+--    readable in combat when its amount is hidden (UNIT_COMBAT), so a cast counts at its crit size or its normal
+--    one, read from the hit nearest its cast event (critOfCastAt). A fight with a cast whose hit wasn't clear (none
+--    seen, or a white swing in the same instant with the other flag) isn't learned from: a guess either way is off
+--    by the whole crit. Taking crits out with the crit chance made each fight's reading swing with its luck (log
+--    2026-12-18: six Bites without a crit read 0.80-0.89x, so the icon came later fight after fight).
+--    Misses stay in for Execute and spells, which only lowers the ratio. A finisher that misses keeps its combo
+--    points on Forever, so one still holding them a moment later is left out (onCastSucceeded): the icon can't
+--    foresee a miss, and counting them pulled the ratio down (log 2026-12-18: a dodged Bite read as 0.41x).
+--    With nothing learned yet the tooltip counts as LEARN_PRIOR_WEIGHT casts, so one fight can't move it far.
 --  * Execute adds its "each extra point of rage" damage when rage is readable (UnitPower); if not, the base.
---    Ferocious Bite the same with energy.
+--    Ferocious Bite the same with energy. Forever hides both in combat, so this is usually the base, and the
+--    learned ratio (below) is learned the same way: it takes in the extra rage/energy you usually spend.
 --  * Finishers take the row of their per-point table for the current combo points (ns.currentComboPoints: read,
 --    else DoesItDie.lua's count; unknown = 1 point). Extra points from crits (Primal Fury, Seal Fate) aren't
 --    counted, so it errs low. A combat isn't learned from for a finisher when any of its casts there had
@@ -30,8 +39,17 @@ local BAR_LENGTH = 10000 -- the icon slides in over size / BAR_LENGTH of health 
 local UPDATE_INTERVAL = 0.1
 local LEARN_RATIO_MIN, LEARN_RATIO_MAX = 0.5, 3 -- a meter total outside this vs the tooltip: something got mixed in
 local LEARN_WEIGHT_CAP = 10 -- older fights count as at most this many casts, so gear changes catch up
+local LEARN_PRIOR_WEIGHT = 3 -- with nothing learned yet, the tooltip (1) counts as this many casts: one fight's luck
+                             -- (a low roll, spare energy) can't move the estimate far
 local METER_TRIES, METER_RETRY_SECONDS = 20, 0.5
 local SPELL_CRIT_MULTIPLIER, MELEE_CRIT_MULTIPLIER = 1.5, 2
+local OUTCOME_DELAY = 0.4 -- after a cast: its own hit has come in, and a finisher's combo points have gone if it
+                          -- landed (under the 0.5 s METER_RETRY_SECONDS, so it's in before a fight's learning)
+local OUTCOME_LOOKBACK = 0.25 -- a cast's hit can come in just before its cast event (as DoesItDie.lua's)
+local CRIT_SEPARATION = 0.1 -- a hit with the other flag this much closer or less than the nearest: unclear
+-- Learned ratios are forgotten once when this goes up (PLAYER_LOGIN): ones learned before crits were read cast by
+-- cast are off by their fights' luck.
+local LEARN_VERSION = 2
 local RAGE, ENERGY = 1, 3 -- Enum.PowerType
 local POWER_NAMES = { [RAGE] = "rage", [ENERGY] = "energy" }
 
@@ -317,6 +335,61 @@ local function onCastSent(castGUID, spellID)
     atSend[castGUID] = sent
 end
 
+-- Combo points straight from the game, or nil when neither API is readable. No cache and no count: a stale number
+-- would call a finisher that landed a miss.
+local function apiComboPoints()
+    local best
+    local a = readable("number", GetComboPoints, "player", "target")
+    local power = Enum and Enum.PowerType and Enum.PowerType.ComboPoints
+    local b = power and readable("number", UnitPower, "player", power)
+    for _, v in ipairs({ a or false, b or false }) do
+        if v then best = math.max(best or 0, v) end
+    end
+    return best
+end
+
+-- Recent hits on the target in the ability's school: { at, crit } (crit nil when the flag was secret). A glancing
+-- blow is a white swing, never the ability, so it's left out.
+local recentHits = {}
+
+local function onTargetHit(action, flag, school)
+    if not ability or isSecret(action) or action ~= "WOUND" then return end
+    if isSecret(school) or school ~= (ability.info.mask or 1) then return end
+    local crit
+    if not isSecret(flag) then
+        if flag == "GLANCING" then return end
+        crit = flag == "CRITICAL"
+    end
+    local now = GetTime()
+    recentHits[#recentHits + 1] = { at = now, crit = crit }
+    while recentHits[1] and now - recentHits[1].at > 1 do table.remove(recentHits, 1) end
+end
+
+-- Whether the cast that succeeded at `at` crit, from the hit nearest to it (a cast's own hit comes in with its cast
+-- event or just before; white swings land about once a second, so one is often somewhere in the window): true or
+-- false, or nil when no hit came in, the nearest one's flag was secret, or a hit with the other flag came in about
+-- as close (a white swing in the same instant). Also the hits seen, for the log ("+0.00 crit, +0.31").
+local function critOfCastAt(at)
+    local nearest, window, parts = nil, {}, {}
+    for _, h in ipairs(recentHits) do
+        local offset = h.at - at
+        if offset >= -OUTCOME_LOOKBACK and offset <= OUTCOME_DELAY then
+            window[#window + 1] = h
+            parts[#parts + 1] = string.format("%+.2f%s", offset, h.crit == nil and " ?" or h.crit and " crit" or "")
+            if not nearest or math.abs(offset) < math.abs(nearest.at - at) then nearest = h end
+        end
+    end
+    local seen = #parts > 0 and table.concat(parts, ", ") or "none"
+    if not nearest or nearest.crit == nil then return nil, seen end
+    local distance = math.abs(nearest.at - at)
+    for _, h in ipairs(window) do
+        if h ~= nearest and h.crit ~= nearest.crit and math.abs(h.at - at) - distance < CRIT_SEPARATION then
+            return nil, seen
+        end
+    end
+    return nearest.crit, seen
+end
+
 local function onCastSucceeded(castGUID, spellID)
     if not ability or isSecret(spellID) or spellID ~= ability.spellID then return end
     local sent = castGUID and not isSecret(castGUID) and atSend[castGUID]
@@ -328,15 +401,50 @@ local function onCastSucceeded(castGUID, spellID)
     tally[spellID] = t
     t.casts = t.casts + 1
     local extra = sent and sent.extra
-    -- The meter's total would have damage in it this cast's expected hit doesn't.
-    if perPower > 0 and not extra then
-        t.unclear = POWER_NAMES[ability.info.power] .. " wasn't readable at a cast"
-    elseif finisher and not (sent and sent.pointsRead and sent.points and sent.points > 0) then
+    -- Rage/energy unreadable at the send (Forever hides it in combat): count none, as estimate() does, rather than
+    -- skip the fight, or nothing is ever learned (log 2026-12-18: every fight skipped with "energy wasn't readable",
+    -- so Bite stayed at its tooltip's low end). The ratio then takes in the extra rage/energy usually spent, so the
+    -- estimate can run a little high for a cast at exactly the cost.
+    if finisher and not (sent and sent.pointsRead and sent.points and sent.points > 0) then
         t.unclear = "combo points weren't readable at a cast (counted ones can be too few)"
     end
     -- The talents' bonus at the cast goes into the expected hit, so the ratio learned is the unbuffed one.
     local bonus = sent and sent.bonus or (talentBonus(ability.info))
-    t.expected = t.expected + ((low + high) / 2 + perPower * (extra or 0)) * bonus
+    local castExpected = ((low + high) / 2 + perPower * (extra or 0)) * bonus
+    t.expected = t.expected + castExpected
+    -- A moment later (t is this fight's entry, wherever the tally has gone by then):
+    --  * A finisher that misses (or is dodged or parried) keeps its combo points: one still holding them is taken
+    --    back out. At 1 point a landed one can look the same (Ruthlessness gives one back), so that stays counted
+    --    (errs low); unreadable points or a new target (its points read 0) do too.
+    --  * Otherwise its hit says whether it crit (critOfCastAt), and learn() counts it at that size. When that's
+    --    unclear the fight isn't learned from (a guess either way can be off by the whole crit).
+    local at, name = GetTime(), ability.name
+    local had = finisher and sent and sent.pointsRead and sent.points and sent.points > 1 and sent.points
+    local multiplier = ability.info.melee and MELEE_CRIT_MULTIPLIER or SPELL_CRIT_MULTIPLIER
+    C_Timer.After(OUTCOME_DELAY, function()
+        if had then
+            local now = apiComboPoints()
+            if now and now >= had then
+                t.casts = t.casts - 1
+                t.expected = t.expected - castExpected
+                t.missed = (t.missed or 0) + 1
+                ns.trace(string.format("EXEC %s missed (still %d combo points): left out of learning", name, now))
+                return
+            end
+        end
+        local crit, seen = critOfCastAt(at)
+        if crit == nil then
+            t.critUnclear = (t.critUnclear or 0) + 1
+            t.unclear = t.unclear or "a cast's crit couldn't be told from the hits around it"
+            ns.trace(string.format("EXEC %s: crit or not unclear (hits %s), this fight won't be learned from", name,
+                seen))
+            return
+        end
+        t.knownBase = (t.knownBase or 0) + castExpected
+        t.knownWithCrits = (t.knownWithCrits or 0) + castExpected * (crit and multiplier or 1)
+        if crit then t.crits = (t.crits or 0) + 1 else t.normals = (t.normals or 0) + 1 end
+        ns.trace(string.format("EXEC %s %s (hits %s)", name, crit and "crit" or "hit, no crit", seen))
+    end)
 end
 
 -- How much crits add to an average hit: 1 + chance x (multiplier - 1). Read out of combat (after it).
@@ -367,24 +475,31 @@ local function learn(spells, counted)
         local total = totals[spellID]
         if t.unclear then
             ns.trace(string.format("EXEC LEARN %s skipped: %s", name, t.unclear))
+        elseif t.casts <= 0 then
+            ns.trace(string.format("EXEC LEARN %s skipped: every cast missed", name))
         elseif not total or total <= 0 then
             ns.trace(string.format("EXEC LEARN %s skipped: no damage meter total (%d cast(s), all missed?)", name,
                 t.casts))
         else
+            -- Casts whose hit was seen at their own size, the rest at the average with crits.
             local factor, chance = critFactor(ability and ability.info or {})
-            local ratio = total / factor / t.expected
+            local knownBase = t.knownBase or 0
+            local ratio = total / ((t.knownWithCrits or 0) + (t.expected - knownBase) * factor)
             if ratio < LEARN_RATIO_MIN or ratio > LEARN_RATIO_MAX then
                 ns.trace(string.format("EXEC LEARN %s skipped: meter %d over %d cast(s) is %.2fx the tooltip", name,
                     total, t.casts, ratio))
             else
                 local old = db.execRatios[spellID]
-                local weight = old and math.min(old.weight or 0, LEARN_WEIGHT_CAP) or 0
-                local blended = ((old and old.ratio or 0) * weight + ratio * t.casts) / (weight + t.casts)
+                local base, weight = 1, LEARN_PRIOR_WEIGHT
+                if old then base, weight = old.ratio or 1, math.min(old.weight or 0, LEARN_WEIGHT_CAP) end
+                local blended = (base * weight + ratio * t.casts) / (weight + t.casts)
                 db.execRatios[spellID] = { ratio = math.floor(blended * 1000 + 0.5) / 1000, weight = weight + t.casts }
                 learned = learned + 1
-                ns.trace(string.format("EXEC LEARN %s: meter %d over %d cast(s), crit %s%% (x%.2f) = %.2fx the "
-                    .. "tooltip, saved %.3f", name, total, t.casts, chance and string.format("%.1f", chance) or "?",
-                    factor, ratio, db.execRatios[spellID].ratio))
+                ns.trace(string.format("EXEC LEARN %s: meter %d over %d cast(s)%s, %d crit, %d not, %d unclear "
+                    .. "(at %s%%, x%.2f) = %.2fx the tooltip, saved %.3f", name, total, t.casts,
+                    t.missed and string.format(" (%d missed, left out)", t.missed) or "", t.crits or 0,
+                    t.normals or 0, t.critUnclear or 0, chance and string.format("%.1f", chance) or "?", factor,
+                    ratio, db.execRatios[spellID].ratio))
             end
         end
     end
@@ -623,10 +738,20 @@ events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterUnitEvent("UNIT_SPELLCAST_SENT", "player")
 events:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+events:RegisterUnitEvent("UNIT_COMBAT", "target")
 events:SetScript("OnEvent", function(self, event, ...)
     db = ns.db
     if not db then return end
-    if event == "PLAYER_LOGIN" or event == "SPELLS_CHANGED" or event == "PLAYER_ENTERING_WORLD" then
+    if event == "UNIT_COMBAT" then
+        local _, action, flag, _, school = ...
+        onTargetHit(action, flag, school)
+    elseif event == "PLAYER_LOGIN" or event == "SPELLS_CHANGED" or event == "PLAYER_ENTERING_WORLD" then
+        if (db.execLearnVersion or 1) < LEARN_VERSION then
+            if db.execRatios and next(db.execRatios) then
+                ns.trace("EXEC learned ratios forgotten once: crits are now read cast by cast")
+            end
+            db.execRatios, db.execLearnVersion = {}, LEARN_VERSION
+        end
         updateAbility()
     elseif event == "UNIT_SPELLCAST_SENT" then
         local _, _, castGUID, spellID = ...
