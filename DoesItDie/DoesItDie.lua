@@ -1540,7 +1540,8 @@ local function readComboPoints()
     local best, parts, fromApi = nil, {}, false
     local function consider(label, ok, points)
         table.insert(parts, label .. "=" .. describeReading(ok, points))
-        if ok and type(points) == "number" and not isSecret(points) then best = math.max(best or 0, points) end
+        -- GetComboPoints wins over UnitPower, which can still show the previous target's points on Forever.
+        if best == nil and ok and type(points) == "number" and not isSecret(points) then best = points end
     end
     if GetComboPoints then consider("GetComboPoints", pcall(GetComboPoints, "player", "target")) end
     if UnitPower and Enum and Enum.PowerType and Enum.PowerType.ComboPoints then
@@ -1583,7 +1584,7 @@ local function nativeMouseoverCast()
     if not ok or isSecret(enabled) or not enabled then return false end
     if GetModifiedClick then
         local okKey, key = pcall(GetModifiedClick, "MOUSEOVERCAST")
-        if okKey and key == "NONE" then return true end
+        if okKey and not isSecret(key) and key == "NONE" then return true end
     end
     if not IsModifiedClick then return false end
     local okHeld, held = pcall(IsModifiedClick, "MOUSEOVERCAST")
@@ -1598,7 +1599,7 @@ local function sentTargetKey(targetName)
         local okN, name = pcall(UnitName, "mouseover")
         local named = type(targetName) ~= "string" or isSecret(targetName) or targetName == ""
             or (okN and not isSecret(name) and name == targetName)
-        if okA and not isSecret(attackable) and attackable == true and not (okD and dead == true) and named then
+        if okA and not isSecret(attackable) and attackable == true and not (okD and not isSecret(dead) and dead == true) and named then
             local key = unitKey("mouseover")
             if key then return key end
         end
@@ -2187,7 +2188,11 @@ end
 -- Its tooltip sizes the base (errs low); the real 40% of the hit is learned from the meter after fights.
 local function onTriggeredCast(trigger, key, spellID, name)
     local def = TALENT.def(trigger.talent)
-    if not def or TALENT.rank(def) <= 0 or not key then return end
+    if not def or TALENT.rank(def) <= 0 then return end
+    if not key then
+        combatUntracked[trigger.dot] = true
+        return
+    end
     local okDot, dotName, dotDesc = pcall(spellNameAndDescription, trigger.dot)
     if not okDot or not dotName or isSecret(dotName) then return end
     local total, school, duration, statedInterval = parseDot(dotDesc, 1)
@@ -2198,6 +2203,12 @@ local function onTriggeredCast(trigger, key, spellID, name)
     local dot = newDot(trigger.dot, trigger.dot, dotName, total, school, duration, statedInterval, now)
     dot.name, dot.targetKey = dotName, key
     dotsByTarget[key][dotName] = dot
+    dot.immuneKey = immuneKeyFor(key, dotName)
+    if dot.immuneKey and dot.ticksSeen == 0 and db.immune and (db.immune[dot.immuneKey] or 0) >= IMMUNE_DROPS then
+        dot.doubtful = true
+        trace(string.format("IMMUNE? %s never ticked on this creature type before (%s): waiting for its first tick",
+            dotName, dot.immuneKey))
+    end
     lastDotCast = { key = key, name = dotName, dot = dot, previous = previous, at = now }
     tallyCast(dot, 0)
     dot.unsure = not db.ticks[trigger.dot]

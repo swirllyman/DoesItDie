@@ -62,7 +62,7 @@ local EXECUTES = {
         power = ENERGY, cost = 25, rendAndTear = true },
     ROGUE = { name = "Eviscerate", ids = { 31016, 11300, 11299, 8624, 8623, 6762, 6761, 6760, 2098 }, melee = true,
         finisher = true },
-    PALADIN = { name = "Hammer of Wrath", ids = { 24239, 24274, 24275 }, school = 2, mask = 2 },
+    PALADIN = { name = "Hammer of Wrath", ids = { 24239, 24274, 24275 }, school = 2, mask = 2, projectile = true },
     PRIEST = { name = "Shadow Word: Death", ids = {}, school = 6, mask = 32 },
     WARLOCK = { name = "Shadowburn", ids = { 18871, 18870, 18869, 18868, 18867, 17877 }, school = 6, mask = 32 },
 }
@@ -102,16 +102,21 @@ local function spellbookIDs(names)
     local found = {}
     local SB = C_SpellBook
     local bank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player or "spell"
+    local future = Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.FutureSpell
     for index = 1, 1000 do
         local id, name
         if SB and SB.GetSpellBookItemInfo then
             local info = readable("table", SB.GetSpellBookItemInfo, index, bank)
             if not info then break end
-            id, name = info.spellID or info.actionID, info.name
+            if not isSecret(info.itemType) and info.itemType ~= "FUTURESPELL" and (not future or info.itemType ~= future)
+                and (isSecret(info.isOffSpec) or info.isOffSpec ~= true) then
+                id = not isSecret(info.spellID) and info.spellID or (not isSecret(info.actionID) and info.actionID or nil)
+                name = not isSecret(info.name) and type(info.name) == "string" and info.name or nil
+            end
         elseif GetSpellBookItemInfo then
             local ok, kind, spellID = pcall(GetSpellBookItemInfo, index, "spell")
-            if not ok or not kind then break end
-            if kind == "SPELL" then id = spellID end
+            if not ok or (not isSecret(kind) and not kind) then break end
+            if not isSecret(kind) and kind == "SPELL" then id = spellID end
         else
             break
         end
@@ -336,16 +341,13 @@ local function onCastSent(castGUID, spellID)
 end
 
 -- Combo points straight from the game, or nil when neither API is readable. No cache and no count: a stale number
--- would call a finisher that landed a miss.
+-- would call a finisher that landed a miss. GetComboPoints wins over UnitPower, which can still show the previous
+-- target's points on Forever.
 local function apiComboPoints()
-    local best
     local a = readable("number", GetComboPoints, "player", "target")
+    if a ~= nil then return a end
     local power = Enum and Enum.PowerType and Enum.PowerType.ComboPoints
-    local b = power and readable("number", UnitPower, "player", power)
-    for _, v in ipairs({ a or false, b or false }) do
-        if v then best = math.max(best or 0, v) end
-    end
-    return best
+    return power and readable("number", UnitPower, "player", power) or nil
 end
 
 -- Recent hits on the target in the ability's school: { at, crit } (crit nil when the flag was secret). A glancing
@@ -418,9 +420,9 @@ local function onCastSucceeded(castGUID, spellID)
     --    (errs low); unreadable points or a new target (its points read 0) do too.
     --  * Otherwise its hit says whether it crit (critOfCastAt), and learn() counts it at that size. When that's
     --    unclear the fight isn't learned from (a guess either way can be off by the whole crit).
-    local at, name = GetTime(), ability.name
+    local at, name, info = GetTime(), ability.name, ability.info
     local had = finisher and sent and sent.pointsRead and sent.points and sent.points > 1 and sent.points
-    local multiplier = ability.info.melee and MELEE_CRIT_MULTIPLIER or SPELL_CRIT_MULTIPLIER
+    local multiplier = info.melee and MELEE_CRIT_MULTIPLIER or SPELL_CRIT_MULTIPLIER
     C_Timer.After(OUTCOME_DELAY, function()
         if had then
             local now = apiComboPoints()
@@ -434,6 +436,11 @@ local function onCastSucceeded(castGUID, spellID)
         end
         local crit, seen = critOfCastAt(at)
         if crit == nil then
+            if info.projectile and seen == "none" then
+                ns.trace(string.format("EXEC %s: projectile still in flight (hits none), falling back to crit chance",
+                    name))
+                return
+            end
             t.critUnclear = (t.critUnclear or 0) + 1
             t.unclear = t.unclear or "a cast's crit couldn't be told from the hits around it"
             ns.trace(string.format("EXEC %s: crit or not unclear (hits %s), this fight won't be learned from", name,
@@ -484,7 +491,8 @@ local function learn(spells, counted)
             -- Casts whose hit was seen at their own size, the rest at the average with crits.
             local factor, chance = critFactor(ability and ability.info or {})
             local knownBase = t.knownBase or 0
-            local ratio = total / ((t.knownWithCrits or 0) + (t.expected - knownBase) * factor)
+            local denom = (t.knownWithCrits or 0) + math.max(0, t.expected - knownBase) * factor
+            local ratio = denom > 0 and (total / denom) or 0
             if ratio < LEARN_RATIO_MIN or ratio > LEARN_RATIO_MAX then
                 ns.trace(string.format("EXEC LEARN %s skipped: meter %d over %d cast(s) is %.2fx the tooltip", name,
                     total, t.casts, ratio))
@@ -688,7 +696,7 @@ end
 local function updatePlate(unit, plate, targetPlate, testing)
     if readable("boolean", UnitIsDead, unit) == true then return end
     if readable("boolean", UnitCanAttack, "player", unit) == false then return end
-    local isTarget = targetPlate ~= nil and plate == targetPlate
+    local isTarget = not isSecret(plate) and not isSecret(targetPlate) and targetPlate ~= nil and plate == targetPlate
     if ability.info.finisher and not isTarget then return end
     local healthBar, host, _, addonBar = ns.plateHealthBar(plate, unit)
     if not healthBar then return end
@@ -709,12 +717,13 @@ local function updatePlates()
         if C_NamePlate and C_NamePlate.GetNamePlateForUnit and db.nameplateMode ~= "off" then
             local testing = testUntil and GetTime() < testUntil
             local okTarget, targetPlate = pcall(C_NamePlate.GetNamePlateForUnit, "target")
-            if not okTarget then targetPlate = nil end
+            if not okTarget or isSecret(targetPlate) or type(targetPlate) ~= "table" then targetPlate = nil end
             for unit in pairs(ns.visiblePlates or {}) do
-                if UnitExists(unit) then
+                if readable("boolean", UnitExists, unit) == true then
                     local ok, plate = pcall(C_NamePlate.GetNamePlateForUnit, unit)
-                    local forbidden = ok and plate and plate.IsForbidden and plate:IsForbidden()
-                    if ok and plate and not forbidden then updatePlate(unit, plate, targetPlate, testing) end
+                    if not ok or isSecret(plate) or type(plate) ~= "table" then plate = nil end
+                    local forbidden = plate and (readable("boolean", plate.IsForbidden, plate) == true)
+                    if plate and not forbidden then updatePlate(unit, plate, targetPlate, testing) end
                 end
             end
         end
@@ -782,9 +791,10 @@ driver:SetScript("OnUpdate", function(self, elapsed)
     if ok then ok, err = pcall(updatePlates) end
     if not ok then
         window:Hide()
-        if err ~= lastTraced then
-            lastTraced = err
-            ns.trace("EXEC error: " .. tostring(err))
+        local safeErr = (not isSecret(err) and (type(err) == "string" or type(err) == "number")) and err or "restricted"
+        if safeErr ~= lastTraced then
+            lastTraced = safeErr
+            ns.trace("EXEC error: " .. tostring(safeErr))
         end
     end
 end)

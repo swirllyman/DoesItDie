@@ -957,7 +957,10 @@ local function describeFrame(frame)
         return frame:GetFrameStrata(), frame:GetFrameLevel(), frame:IsVisible()
     end)
     if not ok then return "error" end
-    return string.format("%s %s/%d visible=%s", rectOf(frame), tostring(strata), level, tostring(visible))
+    local sStr = isSecret(strata) and "secret" or tostring(strata)
+    local lStr = isSecret(level) and "secret" or tostring(level)
+    local vStr = isSecret(visible) and "secret" or tostring(visible)
+    return string.format("%s %s/%s visible=%s", rectOf(frame), sStr, lStr, vStr)
 end
 
 local function traceSkullGeometry()
@@ -1080,10 +1083,13 @@ end
 local reportedErrors = {}
 local function safeRefresh()
     local ok, err = pcall(refresh)
-    if not ok and not reportedErrors[err] then
-        reportedErrors[err] = true
-        trace("ERROR in display update: " .. tostring(err))
-        print("Display error (logged): " .. tostring(err))
+    if not ok then
+        local key = (not isSecret(err) and (type(err) == "string" or type(err) == "number")) and err or "restricted"
+        if not reportedErrors[key] then
+            reportedErrors[key] = true
+            trace("ERROR in display update: " .. tostring(key))
+            print("Display error (logged): " .. tostring(key))
+        end
     end
 end
 

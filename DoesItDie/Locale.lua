@@ -88,6 +88,7 @@ L.SPELL_IDS = {
     ["Immolation Trap"] = 13795, ["Explosive Trap"] = 13813, ["Wyvern Sting"] = 19386,
     ["Serpent Sting"] = 1978, ["Pyroblast"] = 11366, ["Corruption"] = 172,
     ["Lacerate"] = 1328617, -- Forever's own ID (STACKING_DOTS; not in Classic Era)
+    ["Mongoose Bite"] = 1495, -- triggers Lacerating Strikes (TRIGGERED_DOTS)
     ["Lacerating Strikes"] = 1310536, -- hunter bleed from the Lacerating Strikes talent (TRIGGERED_DOTS)
     ["Scorpid Poison"] = 24583, -- pet ability (STACKING_DOTS); rank varies with the pet
     ["Entangling Roots"] = 339, -- rank 1 (BREAKABLE_ROOTS); all ranks share the name
