@@ -815,6 +815,7 @@ local function targetFrameTopLayer()
     if not root or root == UIParent then return "BACKGROUND", 0, 0 end
     local topStrata, topLevel, visited = "BACKGROUND", 0, 0
     local function visit(frame, depth)
+        if ns.ownFrames and ns.ownFrames[frame] then return end
         if depth > 0 then
             local okShown, shown = pcall(frame.IsShown, frame)
             if okShown and not isSecret(shown) and shown == false then return end
@@ -823,10 +824,13 @@ local function targetFrameTopLayer()
         if not okForb or isSecret(forb) or forb then return end
         visited = visited + 1
         if visited > MAX_LAYER_FRAMES then return end
-        -- Some of Blizzard's frames report a secret strata/level in Forever; those can't be compared, so skip
-        -- them (their children are still visited).
-        local strata, level = frame:GetFrameStrata(), frame:GetFrameLevel()
-        if not isSecret(strata) and not isSecret(level) then
+        -- Some of Blizzard's frames report a secret strata/level in Forever, and restricted frames can throw even
+        -- when IsForbidden returns false; skip those.
+        local okS, strata = pcall(frame.GetFrameStrata, frame)
+        local okL, level = pcall(frame.GetFrameLevel, frame)
+        if not okS or not okL then return end
+        if not isSecret(strata) and not isSecret(level)
+            and type(strata) == "string" and type(level) == "number" then
             local rank, topRank = STRATA_RANK[strata] or 0, STRATA_RANK[topStrata] or 0
             if rank > topRank then
                 topStrata, topLevel = strata, level
@@ -835,9 +839,12 @@ local function targetFrameTopLayer()
             end
         end
         if depth < 6 then
-            for _, child in ipairs({ frame:GetChildren() }) do
-                if visited > MAX_LAYER_FRAMES then break end
-                visit(child, depth + 1)
+            local children = { pcall(frame.GetChildren, frame) }
+            if children[1] then
+                for i = 2, #children do
+                    if visited > MAX_LAYER_FRAMES then break end
+                    visit(children[i], depth + 1)
+                end
             end
         end
     end

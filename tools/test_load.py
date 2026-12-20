@@ -1860,6 +1860,30 @@ H.update(1.1)
 check("  hidden selection frame doesn't pull marker to HIGH/1000",
       (G.DoesItDieRemaining.strata, G.DoesItDieRemaining.level), ("MEDIUM", 41))
 
+# Restricted child whose IsForbidden returns false but GetFrameStrata throws must be skipped without logging an error.
+lua.execute("""
+    local bad = CreateFrame("Frame", nil, ElvUF_Target)
+    bad:SetFrameStrata("HIGH")
+    bad:SetFrameLevel(999)
+    bad:Show()
+    bad.IsForbidden = function() return false end
+    bad.GetFrameStrata = function()
+        error("calling 'GetFrameStrata' on bad self (Attempt to access forbidden object from code tainted by an AddOn)")
+    end
+    tempBadChild = bad
+""")
+H.update(1.1)
+check("  unreadable child causes no LAYER check error",
+      any("LAYER check failed" in l for l in G.DoesItDieDB.log.values()), False)
+check("  marker stays at MEDIUM/41",
+      (G.DoesItDieRemaining.strata, G.DoesItDieRemaining.level), ("MEDIUM", 41))
+lua.execute("""
+    for i, c in ipairs(ElvUF_Target.children) do
+        if c == tempBadChild then table.remove(ElvUF_Target.children, i) break end
+    end
+    tempBadChild = nil
+""")
+
 # Overlay StatusBars (TempMaxHealthLoss, absorb, prediction) are ignored by Pick and redirected to HealthBar.
 lua.execute("""
     local holder = CreateFrame("Frame", "CamelotBarsHolder", UIParent)
@@ -1954,9 +1978,14 @@ local realCreateFrame = CreateFrame
 function CreateFrame(kind, name, parent, template)
     local f = realCreateFrame(kind, name, parent, template)
     if kind == "AuraContainer" then
+        f.GetChildren = function(self) return unpack(self.children) end
         f.AddAuraSlot = function(self, slotName, filter, options)
             if not options.candidateFilters then error("candidateFilters required") end
-            options.initializeFrame(FakeMock("Button", self))
+            local btn = FakeMock("Button", self)
+            btn.GetFrameStrata = function()
+                error("calling 'GetFrameStrata' on bad self (Attempt to access forbidden object from code tainted by an AddOn)")
+            end
+            options.initializeFrame(btn)
         end
     end
     return f
@@ -2001,6 +2030,12 @@ step("option on: Flamestrike drawn", lambda: (H.update(0.3), H.fire("PLAYER_TARG
 check("  drawing logged", any("drawing flamestrike" in l for l in procs_log()), True)
 check("  target set up", any("target set up" in l and "flamestrike ok" in l for l in procs_log()), True)
 check("  size read from the highest rank", any("flamestrike: 1032 damage" in l for l in procs_log()), True)
+H.fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-proc-layer", 172)
+H.update(1.1)
+check("  Procs container doesn't trigger LAYER check error (issue #88)",
+      any("LAYER check failed" in l for l in G.DoesItDieDB.log.values()), False)
+check("  Procs container doesn't lift marker level",
+      G.DoesItDieRemaining.level, 41)
 setups = sum("target set up" in l for l in procs_log())
 G.DoesItDieDB.fillTexture = "flat"
 step("a marker look setting changes", lambda: (H.update(1.1), H.update(0.3)))
