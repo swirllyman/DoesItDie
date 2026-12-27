@@ -87,11 +87,7 @@ local function errText(err)
     return (err:gsub("^.-:%d+: ", ""):sub(1, 90))
 end
 
-local function newFrame(kind, parent)
-    local ok, f = pcall(CreateFrame, kind, nil, parent, "DisableUntrustedLayoutScriptsTemplate")
-    if ok and f then return f end
-    return CreateFrame(kind, nil, parent)
-end
+local newFrame = ns.newAnchoredFrame
 
 local function plainBar(parent)
     local bar = newFrame("StatusBar", parent)
@@ -300,7 +296,11 @@ local function makeHost(kind, bar, parent, strata, level)
         local container = CreateFrame("AuraContainer", nil, parent, "CustomAuraContainerTemplate")
         host.container = container
         container:SetSize(1, 1)
-        container:SetPoint("BOTTOMLEFT", bar, "TOPLEFT", 0, 4)
+        -- Where it sits doesn't matter (the slots are placed on the bar themselves), and it can't be anchored to a
+        -- bar with a forbidden layout aspect (see ns.newAnchoredFrame): then its parent does.
+        if not pcall(container.SetPoint, container, "BOTTOMLEFT", bar, "TOPLEFT", 0, 4) then
+            container:SetPoint("BOTTOMLEFT", parent, "TOPLEFT", 0, 4)
+        end
         -- Before the slots: their frames are made as its children and keep its strata and level.
         container:SetFrameStrata(strata)
         container:SetFrameLevel(level)

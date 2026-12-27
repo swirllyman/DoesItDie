@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Platynator nameplates: fixed "Nameplate display error ... Anchoring disabled as dependent object would inherit forbidden aspects".** The game only lets specially marked frames attach to some of Platynator's health bars, and the marker wasn't one, so the markers and kill icons on nameplates stopped. The marker, kill icon and execute icon now carry that mark. If a nameplate's bar still can't be used, the kill icon shows beside the plate and the other plates keep working. Thanks to l3obby_Digital and sirbobbydanger for the reports.
 - **Execute icon: Ferocious Bite (and Execute) learn how hard they really hit again.** Forever hides your energy (and, the same way, rage) in combat, so every fight was skipped and the icon never learned from the damage meter: it stayed at the tooltip's low end. Now the energy it can't see counts as none and the fight is learned from. Each fight's crits are read from the hit itself instead of assumed from your crit chance (a fight without a crit used to make the icon later), a Bite or Eviscerate that misses (it keeps its combo points) is left out, and a fight where a crit can't be told apart is skipped. What the icon learned before is forgotten once. Built by Bibazavr from the trace log.
 
 ## v1.0.0

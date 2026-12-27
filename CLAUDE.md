@@ -374,6 +374,16 @@ Pull requests from anyone but swirllyman get a full review before they merge, wr
   - WoW runs **Lua 5.1**; `lupa` runs 5.5 (loop variables are read-only there, which is fine for 5.1 code too).
   - Bash heredocs in this environment collapse backslashes, which silently breaks texture paths like
     `"Interface\\Buttons\\WHITE8X8"`. Edit Lua with file tools, and grep `Interface` after scripted edits.
+  - **Forbidden aspects:** `SetPoint`/`SetAllPoints` throws ("Anchoring disabled as dependent object would inherit
+    forbidden aspects: UntrustedLayoutScriptExecution") when the target has that aspect and the anchored frame doesn't.
+    It spreads to children and to whatever is anchored to such a frame; aura containers and buttons start with it, and
+    Platynator's health bar has it for some players (CurseForge 2026-12-26; why isn't known, its source wasn't read).
+    Frames that go on another addon's bar are made with `ns.newAnchoredFrame` (`DoesItDie.lua`), which uses Blizzard's
+    `DisableUntrustedLayoutScriptsTemplate` (Blizzard_SharedXMLBase, meant for this). Used by the nameplate and focus
+    widgets, Execute's plate icon and Procs; Display.lua's target marker and Execute's target icon are plain frames, so
+    a custom target bar with the aspect would still fail. A bar that refuses anyway goes in `refusedBars`
+    (`Nameplates.lua`): kill icon beside the plate, `PLATES anchor refused` in the log. `/did plates` logs
+    `barAspects=`. Unverified in-game with Platynator.
   - Guard every value that might be secret with `isSecret()` before comparing or indexing with it.
   - Lua's `%d` and `%s` follow the C library's locale. In WoW they're plain ASCII (a French non-breaking space
     isn't `%s`, PR #15), but Python on Windows sets code page 1252, where byte 0xB9 is a digit and 0xA0 a space:

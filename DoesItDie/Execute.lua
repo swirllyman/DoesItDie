@@ -627,9 +627,9 @@ local shownHosts = {}
 local function plateIconFor(host, healthBar, pooled, matchStrata)
     local p = plateIcons[host]
     if not p then
-        p = { window = CreateFrame("Frame", nil, host) }
+        p = { window = ns.newAnchoredFrame("Frame", host) }
         p.window:SetClipsChildren(true)
-        p.bar = CreateFrame("StatusBar", nil, p.window)
+        p.bar = ns.newAnchoredFrame("StatusBar", p.window)
         p.bar:SetPoint("RIGHT", p.window, "RIGHT")
         p.bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
         p.bar:SetStatusBarColor(0, 0, 0, 0)
@@ -660,16 +660,20 @@ local function plateIconFor(host, healthBar, pooled, matchStrata)
         p.bar:SetSize(BAR_LENGTH, size)
         p.icon:SetSize(size, size)
         p.icon:SetTexture(ability.icon)
-        p.window:ClearAllPoints()
         -- Same choices as the nameplate kill icon (Nameplates tab); some nameplate addons (Plater) draw over the
         -- right side, hence the position and offsets.
-        if position == "left" then
-            p.window:SetPoint("RIGHT", healthBar, "LEFT", -4 + x, y)
-        elseif position == "above" then
-            p.window:SetPoint("BOTTOM", healthBar, "TOP", x, 4 + y)
-        else
-            p.window:SetPoint("LEFT", healthBar, "RIGHT", 4 + x, y)
+        local function placeBeside(region)
+            p.window:ClearAllPoints()
+            if position == "left" then
+                p.window:SetPoint("RIGHT", region, "LEFT", -4 + x, y)
+            elseif position == "above" then
+                p.window:SetPoint("BOTTOM", region, "TOP", x, 4 + y)
+            else
+                p.window:SetPoint("LEFT", region, "RIGHT", 4 + x, y)
+            end
         end
+        -- A bar the game won't let us anchor to (see attachWidgets in Nameplates.lua): beside the plate instead.
+        if not pcall(placeBeside, healthBar) then placeBeside(host) end
     end
     return p
 end
