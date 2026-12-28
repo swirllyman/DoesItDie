@@ -112,7 +112,32 @@ function methods.SetParent(self, parent)
     self.parent = parent
     if type(parent) == "table" and parent.children then table.insert(parent.children, self) end
 end
-function methods.SetAllPoints(self, target) self.allPoints = target end
+-- The client's rule for the UntrustedLayoutScriptExecution forbidden aspect (`layoutAspect` here): nothing without it
+-- can be anchored to a frame that has it, or that sits under one that has it.
+local function hasLayoutAspect(frame)
+    while type(frame) == "table" do
+        if frame.layoutAspect or (frame.template or ""):find("DisableUntrustedLayoutScriptsTemplate", 1, true) then
+            return true
+        end
+        frame = frame.parent
+    end
+    return false
+end
+local function checkAnchor(self, target, method)
+    if type(target) == "table" and hasLayoutAspect(target) and not hasLayoutAspect(self) then
+        error(self.kind .. ":" .. method .. "(): Anchoring disabled as dependent object would inherit forbidden "
+            .. "aspects: UntrustedLayoutScriptExecution")
+    end
+end
+function methods.SetAllPoints(self, target)
+    checkAnchor(self, target, "SetAllPoints")
+    self.allPoints = target
+end
+function methods.SetPoint(self, point, target)
+    checkAnchor(self, target, "SetPoint")
+    if type(target) == "table" then self.anchor = target end
+end
+function methods.ClearAllPoints(self) self.allPoints, self.anchor = nil, nil end
 
 function CreateFrame(kind, name, parent, template)
     local f = mock(kind, parent)
@@ -1793,6 +1818,62 @@ lua.execute("""
     UIParent.GetChildren = function(self) return StaleDisplay end
 """)
 
+# Platynator's bar with the forbidden layout aspect (CurseForge, 2026-12-26): only frames that have it too may be
+# anchored to it. SetAllPoints failed, stopping every plate's update ("Nameplate display error").
+lua.execute("""
+    function newForbiddenBar()
+        PlatyHealth.statusBar = CreateFrame("StatusBar", nil, PlatyHealth)
+        PlatyHealth.statusBar.layoutAspect = true
+        return PlatyHealth.statusBar
+    end
+    ForbiddenBar = newForbiddenBar()
+    playerClass = "PALADIN" -- for the execute icon on plates
+    savedKnows = IsPlayerSpell; function IsPlayerSpell(id) return id == 24239 end
+""")
+H.fire("SPELLS_CHANGED")
+
+
+def plate_errors():
+    return [l for l in G.DoesItDieDB.log.values()
+            if "ERROR in nameplate" in l or "EXEC error" in l or "anchor refused" in l]
+
+
+def plate_exec_window():
+    return next(p.window for host, p in ns.execute.plateIcons.items() if same(host, G.FakePlate))
+
+
+step("Platynator's bar only takes frames with its forbidden aspect", platy_cast)
+check("  marker drawn on it", any(m.shown for m in markers_on(G.ForbiddenBar)), True)
+check("  execute icon beside it", same(plate_exec_window().anchor, G.ForbiddenBar), True)
+check("  no errors, nothing refused", plate_errors(), [])
+step("/did plates with it", lambda: G.SlashCmdList.DOESITDIE("plates"))
+check("  probe can anchor to it", any("anchorHealthBar=ok" in l for l in list(G.DoesItDieDB.log.values())[-4:]), True)
+# A refusal the template doesn't cover (as if our frames had been made without it): the icons go beside the plate.
+lua.execute("""
+    for _, f in ipairs(frames) do
+        if (f.template or ""):find("DisableUntrustedLayoutScripts", 1, true) then f.template, f.hadTemplate = nil, f.template end
+    end
+    RefusedBar = newForbiddenBar()
+""")
+step("a bar that refuses the marker anyway", platy_cast)
+step("  and a few more updates", lambda: [H.update(0.2) for _ in range(5)])
+plate_marker = [m for m in markers_on(G.FakePlate) if same(m.parent, G.FakePlate)]
+check("  no marker floating over the plate", [m.shown for m in plate_marker], [False])
+kill_windows = [f for f in G.FakePlate.children.values() if f.clips and f.shown and same(f.anchor, G.FakePlate)]
+check("  kill icon and execute icon beside the plate", len(kill_windows), 2)
+check("  logged once, no error", [("anchor refused" in l) for l in plate_errors()], [True])
+lua.execute("""
+    for _, f in ipairs(frames) do
+        if f.hadTemplate then f.template, f.hadTemplate = f.hadTemplate, nil end
+    end
+    PlatyHealth.statusBar = PlatyBar
+    IsPlayerSpell = savedKnows
+    playerClass = "MAGE"
+""")
+H.fire("SPELLS_CHANGED")
+step("back on a bar it can use", platy_cast)
+check("  marker drawn again", any(m.shown for m in markers_on(G.PlatyBar)), True)
+
 lua.execute("PlatyHealth:Hide()")
 step("its health widget hidden (a design without one showing)", platy_cast)
 check("  back on Plater's bar, not the stale one", (ns.plateBarStatus(),
@@ -2128,6 +2209,7 @@ function CreateFrame(kind, name, parent, template)
         f.AddAuraSlot = function(self, slotName, filter, options)
             if not options.candidateFilters then error("candidateFilters required") end
             local btn = FakeMock("Button", self)
+            btn.layoutAspect = true -- as Blizzard's AuraButton
             btn.GetFrameStrata = function()
                 error("calling 'GetFrameStrata' on bad self (Attempt to access forbidden object from code tainted by an AddOn)")
             end

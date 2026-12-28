@@ -3208,6 +3208,21 @@ end
 ns.DEFAULTS = DEFAULTS
 ns.lists = { waitModes = WAIT_MODES, deathMarkModes = DEATH_MARK.modes } -- Display.lua and Nameplates.lua add the look lists
 
+-- A frame that may be anchored to another addon's health bar. The client refuses SetPoint/SetAllPoints to a frame with
+-- the UntrustedLayoutScriptExecution "forbidden aspect" (aura containers and buttons have it, and it spreads to
+-- whatever is anchored to them or parented under them) unless the frame being anchored has it too: "Anchoring
+-- disabled as dependent object would inherit forbidden aspects" (Platynator's health bar, CurseForge 2026-12-26).
+-- Blizzard's template gives ours the aspect from the start; all it costs is OnSizeChanged scripts, which these
+-- frames don't use. A client without the template gets a plain frame.
+do
+    local template = "DisableUntrustedLayoutScriptsTemplate"
+    function ns.newAnchoredFrame(kind, parent)
+        local ok, frame = pcall(CreateFrame, kind, nil, parent, template)
+        if ok and frame then return frame end
+        return CreateFrame(kind, nil, parent)
+    end
+end
+
 -- For the displays' "did any look setting change?" check, run on every refresh: nil when db's `keys` (and `extra`)
 -- still hold the values in `applied` (what the last call returned), else a new table of the current ones, to keep
 -- and pass next time. Allocates only on a change (issue #78: a tostring signature every pass made steady garbage).

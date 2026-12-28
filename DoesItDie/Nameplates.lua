@@ -481,7 +481,7 @@ local function wantsReversed(w, db)
 end
 
 local function invisibleBar(parent)
-    local bar = CreateFrame("StatusBar", nil, parent)
+    local bar = ns.newAnchoredFrame("StatusBar", parent)
     bar:SetStatusBarTexture(WHITE)
     bar:SetStatusBarColor(0, 0, 0, 0)
     return bar
@@ -493,11 +493,22 @@ end
 -- own (EllesmereUI flattens its plate's children into one render layer; frames that set a strata are drawn
 -- apart from it, ordered by level; Platynator's bars are MEDIUM, above the plate's WORLD). Set before the
 -- levels: a strata change resets them.
+-- The game can refuse the anchor (ns.newAnchoredFrame avoids the one refusal seen so far): the bar then goes in
+-- refusedBars and w.refused keeps drawPlate from drawing at the old place. Not an error, which would stop every
+-- plate's update.
+local refusedBars = setmetatable({}, { __mode = "k" })
+
 local function attachWidgets(w, healthBar, matchStrata)
     w.healthBar = healthBar
     w.signature = nil -- the icon position is anchored to the bar in applyStyle
     w.marker:ClearAllPoints()
-    w.marker:SetAllPoints(healthBar)
+    local anchored, anchorErr = pcall(w.marker.SetAllPoints, w.marker, healthBar)
+    w.refused = not anchored
+    if not anchored then
+        if not refusedBars[healthBar] and ns.trace then ns.trace("PLATES anchor refused: " .. tostring(anchorErr)) end
+        refusedBars[healthBar] = true
+        return
+    end
 
     local strataOf = matchStrata and healthBar or w.host
     local okStrata, strata = pcall(strataOf.GetFrameStrata, strataOf)
@@ -550,7 +561,7 @@ local function createWidgets(host, healthBar, pooledHost, matchStrata)
 
     -- Kill icon: a clipped window; the icon rides the end of a very long bar with max = current health and
     -- value = remaining damage, so it only slides into the window when damage >= health.
-    w.iconWindow = CreateFrame("Frame", nil, host)
+    w.iconWindow = ns.newAnchoredFrame("Frame", host)
     w.iconWindow:SetClipsChildren(true)
     w.iconBar = invisibleBar(w.iconWindow)
     w.iconBar:SetPoint("RIGHT", w.iconWindow, "RIGHT")
@@ -634,8 +645,12 @@ local function applyStyle(w, db)
 end
 
 -- Draws one plate's widgets. maxHealth and health may be secret (real plates) or plain (the options preview):
--- they only ever go into StatusBar min/max, never into Lua math. Returns false if drawing failed.
+-- they only ever go into StatusBar min/max, never into Lua math. Returns false if nothing could be drawn.
 local function drawPlate(w, entries, total, maxHealth, health, db)
+    if w.refused then
+        hideWidgets(w)
+        return false
+    end
     applyStyle(w, db)
     setFillDirection(w, wantsReversed(w, db))
     local perDot = db.plateDotColors ~= "single"
@@ -699,7 +714,12 @@ local function updatePlate(unit, plate, db)
     if not healthBar or (not iconOnly and not barShown(healthBar)) then return end
     seenHosts[host] = true
     lastBarPath = path
-    local w = widgetsFor(host, healthBar, host ~= plate, addonBar)
+    local w = not refusedBars[healthBar] and widgetsFor(host, healthBar, host ~= plate, addonBar)
+    if not w or w.refused then
+        -- The game won't let us anchor to this bar: only the kill icon, beside the plate.
+        iconOnly = true
+        w = widgetsFor(host, plate, host ~= plate, false)
+    end
     if drawPlate(w, entries, total, UnitHealthMax(unit), UnitHealth(unit), db) and iconOnly then w.marker:Hide() end
 end
 
@@ -841,7 +861,7 @@ ns.addDriver(driver) -- stops while there's nothing to show (DoesItDie.lua's idl
 
 local function testBar(i)
     if not testBars[i] then
-        local bar = CreateFrame("StatusBar", nil, UIParent)
+        local bar = ns.newAnchoredFrame("StatusBar", UIParent) -- as the marker, so the probe's anchors tell the same
         bar:SetSize(TEST_BAR_WIDTH, TEST_BAR_HEIGHT)
         bar:SetStatusBarTexture(WHITE)
         bar:SetStatusBarColor(1, 0, 1, 1)
@@ -894,6 +914,7 @@ local function probePlate(unit, index)
     table.insert(parts, "healthBar=" .. path)
     if healthBar then
         table.insert(parts, "barForbidden=" .. tostring(healthBar.IsForbidden and healthBar:IsForbidden() or false))
+        table.insert(parts, "barAspects=" .. call(healthBar.GetForbiddenAspects, healthBar))
         table.insert(parts, "barShown=" .. tostring(barShown(healthBar)))
         table.insert(parts, "barStrata=" .. call(healthBar.GetFrameStrata, healthBar))
         table.insert(parts, "barRect=" .. call(healthBar.GetRect, healthBar))
