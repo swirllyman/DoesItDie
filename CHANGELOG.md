@@ -1,9 +1,13 @@
 # DoesItDie
 
-## Unreleased
+## v1.0.1
 
 - **Platynator nameplates: fixed "Nameplate display error ... Anchoring disabled as dependent object would inherit forbidden aspects".** The game only lets specially marked frames attach to some of Platynator's health bars, and the marker wasn't one, so the markers and kill icons on nameplates stopped. Each failed try also left unused frames behind, ten times a second, which can explain the stutters that built up while playing. The marker, kill icon and execute icon now carry that mark. If a nameplate's bar still can't be used, the kill icon shows beside the plate and the other plates keep working. Thanks to l3obby_Digital and sirbobbydanger for the reports.
 - **Execute icon: Ferocious Bite (and Execute) learn how hard they really hit again.** Forever hides your energy (and, the same way, rage) in combat, so every fight was skipped and the icon never learned from the damage meter: it stayed at the tooltip's low end. Now the energy it can't see counts as none and the fight is learned from. Each fight's crits are read from the hit itself instead of assumed from your crit chance (a fight without a crit used to make the icon later), a Bite or Eviscerate that misses (it keeps its combo points) is left out, and a fight where a crit can't be told apart is skipped. What the icon learned before is forgotten once. Built by Bibazavr from the trace log.
+- **Platynator: the marker also shows on its fixed target display.** If Platynator shows your target's plate at a fixed place on screen, the marker and kill icon now go there too, not only on the plate over the mob.
+- **Survival hunters: Lacerating Strikes is tracked.** With the talent, each Mongoose Bite puts its bleed on the marker. The tooltip only gives a small base number, so the estimate is low until a fight or two has taught it the real size. Built by jakubrpawlowski.
+- **Warlocks on non-English clients: Wrack is recognized.** Fights with Wrack no longer teach Corruption, Siphon Life and Bane of Agony doubled tick sizes. If those look too high, `/did reset` clears what was learned.
+- **More fixes by Ironship:** Hammer of Wrath's execute icon also learns from casts at range, leftover combo points from your last target no longer count as a missed finisher, and unreadable frames no longer cause marker layering errors (issue #88).
 
 ## v1.0.0
 
