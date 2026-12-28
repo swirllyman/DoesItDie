@@ -338,24 +338,7 @@ local function createPickFrame()
         pickLabel:SetText("DoesItDie: click " .. what .. " (right-click to cancel)\n|cff33ff4d" .. text .. "|r")
     end
 
-    -- Runs 20 times a second over frames we don't own: an error stops picking (reported once) instead of
-    -- repeating.
-    local sinceCheck = 0
-    pickFrame:SetScript("OnUpdate", function(_, elapsed)
-        sinceCheck = sinceCheck + elapsed
-        if not picker or sinceCheck < 0.05 then return end
-        sinceCheck = 0
-        local ok, err = pcall(update)
-        if not ok then
-            stopPicking()
-            ns.trace("ERROR in frame pick: " .. tostring(err))
-            ns.print("Frame pick stopped after an error (logged). You can still type a frame name.")
-        end
-    end)
-
-    -- The click that picks. (GLOBAL_MOUSE_DOWN may not exist on every client; the options explain typing a path.)
-    pcall(pickFrame.RegisterEvent, pickFrame, "GLOBAL_MOUSE_DOWN")
-    pickFrame:SetScript("OnEvent", function(_, _, button)
+    local function finishPick(button)
         if not picker then return end
         local current = picker
         stopPicking()
@@ -374,6 +357,42 @@ local function createPickFrame()
             return
         end
         current.onPick(path)
+    end
+
+    -- The click that picks. (GLOBAL_MOUSE_DOWN may not exist on every client; fall back to edge-latched polling.)
+    local hasGlobalMouse = pcall(pickFrame.RegisterEvent, pickFrame, "GLOBAL_MOUSE_DOWN")
+    pickFrame:SetScript("OnEvent", function(_, _, button)
+        finishPick(button)
+    end)
+
+    -- Runs 20 times a second over frames we don't own: an error stops picking (reported once) instead of
+    -- repeating.
+    local sinceCheck = 0
+    pickFrame:SetScript("OnUpdate", function(_, elapsed)
+        if not picker then return end
+        if not hasGlobalMouse and type(IsMouseButtonDown) == "function" then
+            local leftDown = IsMouseButtonDown("LeftButton") and true or false
+            local rightDown = IsMouseButtonDown("RightButton") and true or false
+            if rightDown and not picker.rightWasDown then
+                finishPick("RightButton")
+                return
+            end
+            if leftDown and not picker.leftWasDown then
+                finishPick("LeftButton")
+                return
+            end
+            picker.leftWasDown = leftDown
+            picker.rightWasDown = rightDown
+        end
+        sinceCheck = sinceCheck + elapsed
+        if sinceCheck < 0.05 then return end
+        sinceCheck = 0
+        local ok, err = pcall(update)
+        if not ok then
+            stopPicking()
+            ns.trace("ERROR in frame pick: " .. tostring(err))
+            ns.print("Frame pick stopped after an error (logged). You can still type a frame name.")
+        end
     end)
 end
 
@@ -381,6 +400,8 @@ end
 -- can't count: its mouse-down came before this.)
 function ns.startFramePick(kind, onPick)
     if not pickFrame then createPickFrame() end
-    picker = { kind = kind, onPick = onPick }
+    local leftDown = type(IsMouseButtonDown) == "function" and (IsMouseButtonDown("LeftButton") and true or false) or false
+    local rightDown = type(IsMouseButtonDown) == "function" and (IsMouseButtonDown("RightButton") and true or false) or false
+    picker = { kind = kind, onPick = onPick, leftWasDown = leftDown, rightWasDown = rightDown }
     pickFrame:Show()
 end
