@@ -110,6 +110,7 @@ local SPELLS = {
     [24] = { "Immolate", "Burns the enemy for 1,050 Fire damage and then an additional 400 Fire damage over 15 sec." },
     [25] = { "Scorpid Poison", "Stings an enemy for 10 Nature damage over 10 sec. Effect can stack up to 5 times." },
     [14270] = { "Mongoose Bite", "Counterattack the enemy for melee weapon damage plus 37. Can only be performed after you dodge." },
+    [14271] = { "Mungobiss", "Counterattack the enemy for melee weapon damage plus 37. Can only be performed after you dodge." },
     [1310536] = { "Lacerating Strikes", "Wounds the target causing them to bleed for 7 damage over 21 sec." },
     -- Channels (Forever's tooltips).
     [26] = { "Drain Life", "Transfers 51 health every 1 second from the target to the caster. Lasts 5 sec." },
@@ -369,6 +370,16 @@ function api.comboDisplay(lit)
     end
 end
 function api.readCombo() local points = readComboPoints(); return points end
+function api.currentCombo() local points, source = ns.currentComboPoints(); return tostring(points) .. " " .. source end
+function api.setUnitPower(fn) UnitPower = fn end
+function api.addClientNames(map) return ns.locale.addClientNames(NAME_TABLES, function(id) return map[id] end) end
+function api.secretDead(unit, secret)
+    local real = UnitIsDeadOrGhost
+    if secret then
+        UnitIsDeadOrGhost = function(u) if u == unit then return SECRET end return real(u) end
+    end
+end
+function api.sentTarget(name) return sentTargetKey(name) end
 function api.cacheCombo(points) lastComboPoints, lastComboAt = points, now end
 function api.comboForCast() local points, source = comboPointsForCast(); return tostring(points) .. " " .. source end
 function api.provisional()
@@ -1881,6 +1892,41 @@ sim.advance(3.05); sim.hiddenHit(1)
 counted = sim.endCombat()
 check("Lacerating Strikes: one tick is enough to learn a base-only bleed", sim.meterFor(counted, 1310536, 9), 1)
 check("  per tick learned (9 over 1)", sim.learned(1310536), 9)
+# Localized Mongoose Bite via L.SPELL_IDS[1495] triggers Lacerating Strikes.
+sim.reset(); sim.playerClass("HUNTER"); sim.talents("Lacerating Strikes", 1)
+sim.addClientNames(LUA.table_from({1495: "Mungobiss"}))
+sim.cast(14271)
+check("Lacerating Strikes: localized Mongoose Bite triggers bleed", sim.marker(), "7 dmg from 1 DoT(s)")
+# Cast with no known target marks 1310536 untracked so meter learning skips that combat.
+sim.reset(); sim.playerClass("HUNTER"); sim.talents("Lacerating Strikes", 1)
+sim.cast(14270); sim.advance(3.05); sim.hiddenHit(1)
+sim.target(None); sim.cast(14270); sim.target("mob")
+counted = sim.endCombat()
+check("Lacerating Strikes: cast without target marks combat untracked", sim.meterFor(counted, 1310536, 40), 0)
+check("  log explains untracked target", "no known target" in sim.log(), True)
+# Bleed-immune creature memory: 2 drops on a creature GUID make the 3rd cast wait for a first tick.
+sim.reset(); sim.playerClass("HUNTER"); sim.talents("Lacerating Strikes", 1)
+sim.target("Creature-0-1-2-3-7777-00001")
+sim.cast(14270); sim.advance(3.6); sim.advance(3.0)
+sim.cast(14270); sim.advance(3.6); sim.advance(3.0)
+sim.cast(14270)
+check("Lacerating Strikes: 2 drops mark creature immune (3rd waits)",
+      "IMMUNE? Lacerating Strikes" in sim.log(), True)
+# GetComboPoints = 0 beats stale UnitPower = 5 (both readComboPoints and currentComboPoints).
+sim.reset()
+LUA.execute("realDeadOrGhost = UnitIsDeadOrGhost")
+sim.setUnitPower(LUA.eval("function(_, k) if k == 4 then return 5 end end"))
+sim.cacheCombo(5)
+sim.comboAPI(0)
+check("readComboPoints: GetComboPoints 0 beats stale UnitPower 5", sim.readCombo(), 0)
+check("currentComboPoints: GetComboPoints 0 beats stale UnitPower 5 and cache", sim.currentCombo(), "0 read")
+sim.setUnitPower(None)
+# Native mouseover cast with secret UnitIsDeadOrGhost("mouseover") must not error.
+sim.reset(); sim.mouseoverCast(True, "NONE", False)
+sim.canAttack("mouseover", True); sim.plate("mouseover", "mo-mob"); sim.name("mouseover", "Wolf")
+sim.secretDead("mouseover", True)
+check("sentTargetKey: secret mouseover dead flag does not error", sim.sentTarget("Wolf"), "mo-mob")
+LUA.execute("UnitIsDeadOrGhost = realDeadOrGhost")
 
 print(f"\n{'all passed' if not failures else str(failures) + ' FAILED'}")
 if failures:

@@ -89,12 +89,19 @@ end
 
 local newFrame = ns.newAnchoredFrame
 
+local function markOwn(frame)
+    if not frame then return end
+    ns.ownFrames = ns.ownFrames or setmetatable({}, { __mode = "k" })
+    ns.ownFrames[frame] = true
+end
+
 local function plainBar(parent)
     local bar = newFrame("StatusBar", parent)
     bar:SetStatusBarTexture(WHITE)
     bar:SetStatusBarColor(0, 0, 0, 0)
     bar:SetMinMaxValues(0, 1)
     bar:SetValue(0)
+    markOwn(bar)
     return bar
 end
 
@@ -295,6 +302,7 @@ local function makeHost(kind, bar, parent, strata, level)
     local ok, err = pcall(function()
         local container = CreateFrame("AuraContainer", nil, parent, "CustomAuraContainerTemplate")
         host.container = container
+        markOwn(container)
         container:SetSize(1, 1)
         -- Where it sits doesn't matter (the slots are placed on the bar themselves), and it can't be anchored to a
         -- bar with a forbidden layout aspect (see ns.newAnchoredFrame): then its parent does.

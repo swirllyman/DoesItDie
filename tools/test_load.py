@@ -62,6 +62,8 @@ function methods.IsVisible(self)
 end
 function methods.SetText(self, t) self.text = t end
 function methods.GetText(self) return self.text end
+function methods.SetTexture(self, v) self.texture = v end
+function methods.GetTexture(self) return self.texture end
 function methods.SetSize(self, w, h) self.width, self.height = w, h end
 function methods.SetWidth(self, w) self.width = w end
 function methods.SetHeight(self, h) self.height = h end
@@ -768,6 +770,29 @@ lua.execute("""
 step("spellbook has Forever's rank 3 under a new ID", lambda: (H.fire("SPELLS_CHANGED"), H.update(0.2)))
 check("  watches the strongest rank, not rank 1", any("watching Ferocious Bite (99999)" in l and "22568=186" in l
                                                        for l in exec_log()), True)
+# Future / off-spec entries in C_SpellBook must be skipped even when their tooltip hits harder.
+lua.execute("""
+    local realDesc = C_Spell.GetSpellDescription
+    local realName = C_Spell.GetSpellName
+    C_Spell.GetSpellName = function(id) if id == 99998 then return "Ferocious Bite" end return realName(id) end
+    C_Spell.GetSpellDescription = function(id)
+        if id == 99998 then return "Finishing move that causes damage per combo point. 1 point : 900-950 damage "
+            .. "5 points: 9000-9500 damage" end
+        return realDesc(id)
+    end
+    C_SpellBook = { GetSpellBookItemInfo = function(index)
+        local entries = {
+            { spellID = 22568, name = "Ferocious Bite", itemType = "SPELL" },
+            { spellID = 99998, name = "Ferocious Bite", itemType = "FUTURESPELL" },
+            { spellID = 99998, name = "Ferocious Bite", itemType = "SPELL", isOffSpec = true },
+        }
+        return entries[index]
+    end }
+    function IsPlayerSpell(id) return id == 22568 end
+""")
+step("spellbook skips FUTURESPELL and off-spec ranks", lambda: (H.fire("SPELLS_CHANGED"), H.update(0.2)))
+check("  keeps learned rank 22568, ignores future/off-spec 99998",
+      any("watching Ferocious Bite (22568)" in l for l in exec_log()), True)
 lua.execute("C_SpellBook = nil; function IsPlayerSpell(id) return id == 22828 end")
 step("  back to the Classic ID", lambda: (H.fire("SPELLS_CHANGED"), H.update(0.2)))
 check("  4 points, 40 extra energy: 398 + 80", estimate(), 478)
@@ -913,6 +938,37 @@ check("A white swing with the other flag in the same instant: not learned",
 check("  log says why", any("crit couldn't be told" in l for l in exec_log()), True)
 bite_with_hits("fb-unseen", [], 0)
 check("No hit seen: not learned", ex.learn(meter(22828, 600), ex.takeTally()), 0)
+# Stale UnitPower combo points must not falsely mark a landed finisher as missed when GetComboPoints reads 0.
+lua.execute("""
+    realUnitPower = UnitPower
+    UnitPower = function(unit, kind) if kind == 4 then return 5 end return realUnitPower(unit, kind) end
+""")
+G.DoesItDieDB.execRatios[22828] = None
+bite_with_hits("fb-stale-power", [(0, "")], 0)
+check("GetComboPoints 0 beats stale UnitPower 5 (landed Bite kept)",
+      ex.learn(meter(22828, 600), ex.takeTally()), 1)
+lua.execute("UnitPower = realUnitPower")
+# Hammer of Wrath (projectile): with no hit seen at OUTCOME_DELAY, falls back to critFactor instead of skipping.
+lua.execute("""
+    playerClass = "PALADIN"
+    realKnows = IsPlayerSpell
+    IsPlayerSpell = function(id) return id == 24239 end
+""")
+step("switch back to paladin for projectile fallback", lambda: (H.fire("SPELLS_CHANGED"), H.update(0.2)))
+G.DoesItDieDB.execRatios[24239] = None
+G.now = G.now + 2
+H.fire("UNIT_SPELLCAST_SENT", "player", "", "how-proj-1", 24239)
+H.fire("UNIT_SPELLCAST_SUCCEEDED", "player", "how-proj-1", 24239)
+G.now = G.now + 0.4
+G.runTimers()
+check("Hammer of Wrath in flight falls back to crit chance", ex.learn(meter(24239, 523), ex.takeTally()), 1)
+check("  projectile fallback logged", any("projectile still in flight" in l for l in exec_log()), True)
+check("  ratio ~1.0 (523 / (498 * 1.05))", G.DoesItDieDB.execRatios[24239].ratio, first_learned(523 / (498 * 1.05), 1))
+lua.execute("""
+    playerClass = "DRUID"
+    IsPlayerSpell = realKnows
+""")
+step("switch back to druid", lambda: (H.fire("SPELLS_CHANGED"), H.update(0.2)))
 # Ratios learned before crits were read cast by cast are forgotten once.
 lua.execute("DoesItDieDB.execRatios[22828] = { ratio = 1.31, weight = 2 }; DoesItDieDB.execLearnVersion = nil")
 H.fire("SPELLS_CHANGED")
@@ -1116,6 +1172,96 @@ step("Pick over a bar whose IsMouseOver is secret: no error", pick_with_secret_m
 check("  falls back to the rectangle and picks the bar", G.DoesItDieDB.customHealthBar, "MyTargetFrame.Health")
 check("  no pick error logged", any("ERROR in frame pick" in l for l in G.DoesItDieDB.log.values()), False)
 lua.execute("issecretvalue = nil")
+
+# Fallback when GLOBAL_MOUSE_DOWN cannot be registered: edge-latched IsMouseButtonDown cancels pick mode cleanly.
+G._framesPath = os.path.join(ADDON, "Frames.lua")
+lua.execute("""
+    local realCreate = CreateFrame
+    local mouseDown = { LeftButton = false, RightButton = false }
+    IsMouseButtonDown = function(btn) return mouseDown[btn] end
+    function setMouse(btn, down) mouseDown[btn] = down end
+    fallbackMsgs = {}
+    local noGlobalCreate = function(...)
+        local f = realCreate(...)
+        local r = f.RegisterEvent
+        f.RegisterEvent = function(self, event)
+            if event == "GLOBAL_MOUSE_DOWN" then error("unknown event") end
+            return r(self, event)
+        end
+        return f
+    end
+    local fakeEnv = setmetatable({ CreateFrame = noGlobalCreate, IsMouseButtonDown = IsMouseButtonDown,
+        UIParent = UIParent, GetCursorPosition = GetCursorPosition, GetMouseFoci = GetMouseFoci }, { __index = _G })
+    fallbackNS = {
+        db = DoesItDieDB,
+        trace = function() end,
+        print = function(msg) table.insert(fallbackMsgs, msg) end,
+        locale = { T = function(s) return s end },
+    }
+    -- Note: createPickFrame creates the highlight frame before pickFrame, so capture the last frame with OnUpdate.
+    local origPick = noGlobalCreate
+    local created = {}
+    fakeEnv.CreateFrame = function(...)
+        local f = origPick(...)
+        table.insert(created, f)
+        return f
+    end
+    local fn = assert(loadfile(_framesPath))
+    setfenv(fn, fakeEnv)
+    fn("DoesItDie", fallbackNS)
+    fallbackNS._created = created
+""")
+def fallback_pick_cancel():
+    G.setMouse("RightButton", False)
+    G.fallbackNS.startFramePick("bar", lambda p: None)
+    G.setMouse("RightButton", True)
+    lua.execute("""
+        for i = #fallbackNS._created, 1, -1 do
+            local f = fallbackNS._created[i]
+            if f.scripts and f.scripts.OnUpdate and f.shown then
+                f.scripts.OnUpdate(f, 0.1)
+                break
+            end
+        end
+    """)
+step("Pick fallback without GLOBAL_MOUSE_DOWN: right-click cancels", fallback_pick_cancel)
+check("  logged cancellation", any("Frame pick cancelled" in l for l in G.fallbackMsgs.values()), True)
+lua.execute("IsMouseButtonDown = nil; setMouse = nil; fallbackNS = nil; fallbackMsgs = nil; _framesPath = nil")
+
+# Secret frame level in /did skull (describeFrame) and secret error in safeRefresh must not crash.
+lua.execute("""
+    SECRET = setmetatable({}, { __tostring = function() return "<secret>" end })
+    function issecretvalue(v) return v == SECRET end
+    local realTargetFrame, realAfter, queued = TargetFrame, C_Timer.After, {}
+    TargetFrame = {
+        GetFrameStrata = function() return "LOW" end,
+        GetFrameLevel = function() return SECRET end,
+        IsVisible = function() return true end,
+        GetRect = function() return 0, 0, 100, 40 end,
+    }
+    C_Timer.After = function(_, fn) table.insert(queued, fn) end
+    secretSkullOK, secretSkullErr = pcall(function()
+        SlashCmdList.DOESITDIE("skull")
+        for _, fn in ipairs(queued) do fn() end
+    end)
+    TargetFrame, C_Timer.After = realTargetFrame, realAfter
+    DoesItDieTestNS.display.testSkull(-1)
+    issecretvalue = nil
+""")
+check("/did skull handles secret GetFrameLevel without error", (G.secretSkullOK, G.secretSkullErr), (True, None))
+check("  logs secret level safely",
+      any("SKULLTEST portrait" in l and "/secret " in l for l in G.DoesItDieDB.log.values()), True)
+# Secret error thrown inside refresh must be normalized before indexing reportedErrors.
+lua.execute("""
+    SECRET = setmetatable({}, { __tostring = function() return "<secret>" end })
+    function issecretvalue(v) return v == SECRET end
+    realHousekeep = DoesItDieTestNS.tracking.housekeep
+    DoesItDieTestNS.tracking.housekeep = function() error(SECRET) end
+""")
+step("display update throwing a secret error: normalized, no crash", lambda: ns.refresh())
+check("  logged as restricted",
+      any("ERROR in display update: restricted" in l for l in G.DoesItDieDB.log.values()), True)
+lua.execute("DoesItDieTestNS.tracking.housekeep = realHousekeep; realHousekeep = nil; issecretvalue = nil")
 
 # EllesmereUI's nameplates: it parks Blizzard's health bar on a hidden frame and shows its own plate frame (pooled,
 # parented to the Blizzard plate while in use, listed by unit in EllesmereNameplates_NS.plates, bar at .health).
@@ -1941,6 +2087,30 @@ H.update(1.1)
 check("  hidden selection frame doesn't pull marker to HIGH/1000",
       (G.DoesItDieRemaining.strata, G.DoesItDieRemaining.level), ("MEDIUM", 41))
 
+# Restricted child whose IsForbidden returns false but GetFrameStrata throws must be skipped without logging an error.
+lua.execute("""
+    local bad = CreateFrame("Frame", nil, ElvUF_Target)
+    bad:SetFrameStrata("HIGH")
+    bad:SetFrameLevel(999)
+    bad:Show()
+    bad.IsForbidden = function() return false end
+    bad.GetFrameStrata = function()
+        error("calling 'GetFrameStrata' on bad self (Attempt to access forbidden object from code tainted by an AddOn)")
+    end
+    tempBadChild = bad
+""")
+H.update(1.1)
+check("  unreadable child causes no LAYER check error",
+      any("LAYER check failed" in l for l in G.DoesItDieDB.log.values()), False)
+check("  marker stays at MEDIUM/41",
+      (G.DoesItDieRemaining.strata, G.DoesItDieRemaining.level), ("MEDIUM", 41))
+lua.execute("""
+    for i, c in ipairs(ElvUF_Target.children) do
+        if c == tempBadChild then table.remove(ElvUF_Target.children, i) break end
+    end
+    tempBadChild = nil
+""")
+
 # Overlay StatusBars (TempMaxHealthLoss, absorb, prediction) are ignored by Pick and redirected to HealthBar.
 lua.execute("""
     local holder = CreateFrame("Frame", "CamelotBarsHolder", UIParent)
@@ -2035,11 +2205,15 @@ local realCreateFrame = CreateFrame
 function CreateFrame(kind, name, parent, template)
     local f = realCreateFrame(kind, name, parent, template)
     if kind == "AuraContainer" then
+        f.GetChildren = function(self) return unpack(self.children) end
         f.AddAuraSlot = function(self, slotName, filter, options)
             if not options.candidateFilters then error("candidateFilters required") end
-            local button = FakeMock("Button", self)
-            button.layoutAspect = true -- as Blizzard's AuraButton
-            options.initializeFrame(button)
+            local btn = FakeMock("Button", self)
+            btn.layoutAspect = true -- as Blizzard's AuraButton
+            btn.GetFrameStrata = function()
+                error("calling 'GetFrameStrata' on bad self (Attempt to access forbidden object from code tainted by an AddOn)")
+            end
+            options.initializeFrame(btn)
         end
     end
     return f
@@ -2084,6 +2258,12 @@ step("option on: Flamestrike drawn", lambda: (H.update(0.3), H.fire("PLAYER_TARG
 check("  drawing logged", any("drawing flamestrike" in l for l in procs_log()), True)
 check("  target set up", any("target set up" in l and "flamestrike ok" in l for l in procs_log()), True)
 check("  size read from the highest rank", any("flamestrike: 1032 damage" in l for l in procs_log()), True)
+H.fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-proc-layer", 172)
+H.update(1.1)
+check("  Procs container doesn't trigger LAYER check error (issue #88)",
+      any("LAYER check failed" in l for l in G.DoesItDieDB.log.values()), False)
+check("  Procs container doesn't lift marker level",
+      G.DoesItDieRemaining.level, 41)
 setups = sum("target set up" in l for l in procs_log())
 G.DoesItDieDB.fillTexture = "flat"
 step("a marker look setting changes", lambda: (H.update(1.1), H.update(0.3)))
